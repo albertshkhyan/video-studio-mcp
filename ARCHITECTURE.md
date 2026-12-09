@@ -10,8 +10,13 @@ video-studio-mcp keeps one canonical project per edit and treats every output as
                          │
                          ├──▶ packages/edit-planner (plans → timeline operations)
                          │
+                         ├──▶ packages/subtitle-engine (SRT/VTT/ASS, caption presets, segmentation)
+                         │
+                         ├──▶ integrations/whisper ──▶ whisper-cli   (optional, separate process)
+                         ├──▶ integrations/piper   ──▶ piper         (optional, separate process)
+                         │
                          └──▶ packages/media-engine ──▶ ffmpeg / ffprobe (separate processes)
-                                compile · render · analyse · validate
+                                compile · render · burn-in · analyse · validate
 ```
 
 ## Packages
@@ -21,11 +26,14 @@ video-studio-mcp keeps one canonical project per edit and treats every output as
 | `project-schema` | The versioned `VideoProjectSpec` (Zod), tick/rational time maths, the effect catalog with declared capabilities | zod |
 | `timeline` | Editing operations (add, split, trim, ripple, roll, slip, slide, move, speed, transitions, effects, keyframes, subtitles) and undo/redo stacks. Pure functions; no I/O. | project-schema |
 | `core` | Config loading, `PathGuard`, safe subprocess runner, atomic file writes, JSON logger, `JobManager`, `ProjectStore` | project-schema, timeline |
-| `media-engine` | FFmpeg wrapper, probing, the filter-graph compiler, rendering with encoder selection and fallback, measured analyses, export validation, frames/contact sheets/waveforms, subtitle formats | core, project-schema |
-| `edit-planner` | Builds inspectable `EditPlan`s (currently remove-silence) and applies selected operations | project-schema, timeline |
+| `subtitle-engine` | SRT/VTT parsing and writing, ASS writing (styles, word highlight, karaoke), caption presets, turning timed words into readable captions | project-schema |
+| `media-engine` | FFmpeg wrapper, probing, the filter-graph compiler, rendering with encoder selection and fallback, caption burn-in, measured analyses, export validation, frames/contact sheets/waveforms | core, project-schema, subtitle-engine |
+| `edit-planner` | Builds inspectable `EditPlan`s (remove silence, remove words, keep transcript segments) and applies selected operations | project-schema, timeline |
+| `integrations/whisper` | Runs whisper.cpp on extracted 16 kHz audio and parses its JSON into transcripts (words, sentences, confidence) | core, media-engine |
+| `integrations/piper` | Lists configured voices with their licences and synthesises speech with Piper, then sets pace and loudness with FFmpeg | core, media-engine |
 | `apps/mcp-server` | MCP tools, resources and prompts; turns agent input (seconds, snake_case) into engine calls (ticks) | all of the above |
 
-Modules from the target layout, such as the audio engine, subtitle engine and color engine, are added once they have real work to do. They are not created as empty packages.
+Modules from the target layout, such as the audio engine and color engine, are added once they have real work to do. They are not created as empty packages.
 
 ## Time
 
@@ -48,7 +56,7 @@ All timeline values are integer **ticks**: 705,600,000 per second, also known as
 
 Automatic editing never changes the timeline directly.
 
-1. A strategy (for now `remove_silence`) reads **measured** analysis results and produces an `EditPlan`. Each operation records its timeline range, a reason, a confidence score, its provenance (`measured`, `heuristic` or `ai_interpretation`) and the analysis segments it is based on.
+1. A strategy reads its evidence and produces an `EditPlan`. `remove_silence` uses **measured** silence analyses. `remove_words` and `keep_segments` use transcripts, so their operations are `ai_interpretation` or `heuristic`, and confidence includes the recogniser's own. Each operation records its timeline range, a reason, a confidence score, its provenance and the analysis or transcript segments it is based on.
 2. `preview_edit_plan` can render the result from an in-memory copy.
 3. `apply_edit_plan` applies all or selected operations as **one** undoable edit, and only if the project is still at the plan's `basedOnRevision`.
 
@@ -75,6 +83,14 @@ Analyses run as background jobs. Each one is a deterministic FFmpeg measurement:
 | Loudness | `ebur128` |
 
 Results are stored per project with timestamps in source time, confidence scores and `provenance: "measured"`. Interpretations by AI models will be stored as `ai_interpretation` and never mixed with measurements.
+
+## Speech, captions and narration
+
+- **Transcripts** (`transcribe_audio`) are stored per project in source time, like analyses, with `provenance: "ai_interpretation"`. whisper.cpp's decoding windows are split into sentences (and at pauses of 1 s or more), so a segment is a useful unit to keep or cut. Filler words survive only with a biasing prompt, which `keep_fillers` adds.
+- **Mapping to the timeline:** `sourceRangeToTimeline` finds every place a source range is visible through enabled clips (respecting speed). A word counts as present only if at least half of it is visible, because frame-snapped cuts leave slivers of removed words.
+- **Captions** are ordinary cues on a subtitle track, with optional per-word timings and a `captionStyle`. `wordsToCues` breaks captions at sentence ends, pauses, the preset's line length and maximum duration, and balances two-line wrapping. Ripple edits move cues and their words, and drop words that were cut, so captions stay in sync without regenerating them.
+- **Burn-in:** for tracks with `burnIn`, the renderer writes one ASS file per track (sized to the project, cues windowed to the render range) and adds FFmpeg's `ass` filter after compositing. Cue text is escaped so ASS override tags in transcripts cannot take effect. Without libass the render stops with a clear error instead of silently dropping captions.
+- **Narration:** Piper reads text on stdin and writes a WAV file. FFmpeg then sets the pace (`atempo`, pitch kept) and loudness, and the result is imported as an asset with the voice licence recorded. Ducking writes ordinary volume keyframes, which stay editable.
 
 ## Jobs
 

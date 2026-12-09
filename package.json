@@ -7,6 +7,7 @@
   "type": "module",
   "workspaces": [
     "packages/*",
+    "integrations/*",
     "apps/*"
   ],
   "engines": {
@@ -19,6 +20,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "smoke": "npm run build && node apps/mcp-server/scripts/smoke.mjs",
+    "smoke:speech": "npm run build && node apps/mcp-server/scripts/speech-smoke.mjs",
     "fixtures": "node scripts/generate-fixtures.mjs",
     "start": "node apps/mcp-server/dist/index.js"
   },

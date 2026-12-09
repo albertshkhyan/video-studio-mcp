@@ -11,6 +11,10 @@ import {
   snapToFrame
 } from "@video-studio/project-schema";
 import { type EditContext, type EditTools, clipEnd, defaultContext, projectDuration, rippleDelete, sourceOut } from "@video-studio/timeline";
+import { PlanError } from "./errors.js";
+
+export { PlanError } from "./errors.js";
+export * from "./transcript.js";
 
 export interface RemoveSilenceParams {
   /** Track whose audio decides what is silent. Defaults to the first unlocked track with audible clips. */
@@ -21,12 +25,6 @@ export interface RemoveSilenceParams {
   paddingSeconds: number;
 }
 
-export class PlanError extends Error {
-  constructor(message: string, readonly hint?: string) {
-    super(message);
-    this.name = "PlanError";
-  }
-}
 
 function pickReferenceTrack(project: VideoProject, id?: string): Track {
   if (id) {

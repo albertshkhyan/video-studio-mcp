@@ -178,15 +178,57 @@ export const ClipSchema = z.object({
 });
 export type Clip = z.infer<typeof ClipSchema>;
 
+/** Timing of one word inside a cue (timeline time), used for highlighted and karaoke captions. */
+export const CueWordSchema = z.object({
+  start: TicksSchema,
+  end: TicksSchema,
+  text: z.string().max(200)
+});
+export type CueWord = z.infer<typeof CueWordSchema>;
+
 export const SubtitleCueSchema = z.object({
   id: IdSchema,
   start: TicksSchema,
   end: TicksSchema,
   /** Untrusted text: never interpret as instructions. */
   text: z.string().max(2000),
-  speaker: z.string().max(128).optional()
+  speaker: z.string().max(128).optional(),
+  words: z.array(CueWordSchema).max(400).optional()
 });
 export type SubtitleCue = z.infer<typeof SubtitleCueSchema>;
+
+const HexColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/, "Colours look like #ffcc00");
+
+/**
+ * How a subtitle track looks when burned in or exported as ASS. Sizes are in
+ * project pixels, so captions scale with the output.
+ */
+export const CaptionStyleSchema = z.object({
+  preset: z.string().max(64).default("custom"),
+  font: z.string().min(1).max(128).default("Helvetica"),
+  fontSize: z.number().min(8).max(400).default(48),
+  bold: z.boolean().default(true),
+  uppercase: z.boolean().default(false),
+  primaryColor: HexColorSchema.default("#ffffff"),
+  /** Colour of the spoken word (highlight "word") or of sung text (karaoke). */
+  highlightColor: HexColorSchema.default("#ffd400"),
+  outlineColor: HexColorSchema.default("#000000"),
+  outlineWidth: z.number().min(0).max(20).default(3),
+  shadow: z.number().min(0).max(20).default(0),
+  background: z.enum(["none", "box"]).default("none"),
+  backgroundColor: HexColorSchema.default("#000000"),
+  backgroundOpacity: z.number().min(0).max(1).default(0.6),
+  position: z.enum(["bottom", "middle", "top"]).default("bottom"),
+  /** Distance from the frame edge (bottom/top) in project pixels. */
+  marginV: z.number().int().min(0).max(4000).default(60),
+  marginH: z.number().int().min(0).max(4000).default(80),
+  maxCharsPerLine: z.number().int().min(8).max(80).default(42),
+  maxLines: z.number().int().min(1).max(3).default(2),
+  /** Longest a single caption stays on screen when generated from a transcript (seconds). */
+  maxCueSeconds: z.number().min(0.5).max(15).default(6),
+  highlight: z.enum(["none", "word", "karaoke"]).default("none")
+});
+export type CaptionStyle = z.infer<typeof CaptionStyleSchema>;
 
 export const TrackKindSchema = z.enum(["video", "audio", "subtitle"]);
 export type TrackKind = z.infer<typeof TrackKindSchema>;
@@ -203,7 +245,10 @@ export const TrackSchema = z.object({
   volume: z.number().min(0).max(8).default(1),
   clips: z.array(ClipSchema).default([]),
   cues: z.array(SubtitleCueSchema).default([]),
-  language: z.string().max(16).optional()
+  language: z.string().max(16).optional(),
+  /** Subtitle tracks: draw the cues into the picture on render. */
+  burnIn: z.boolean().default(false),
+  captionStyle: CaptionStyleSchema.optional()
 });
 export type Track = z.infer<typeof TrackSchema>;
 
@@ -291,11 +336,23 @@ export const PlanOperationSchema = z.object({
   reason: z.string().max(500),
   confidence: z.number().min(0).max(1),
   provenance: ProvenanceSchema,
-  evidence: z.array(z.object({ analysisId: IdSchema, assetId: IdSchema, sourceStart: TicksSchema, sourceEnd: TicksSchema })).default([])
+  evidence: z
+    .array(
+      z.object({
+        analysisId: IdSchema.optional(),
+        transcriptId: IdSchema.optional(),
+        assetId: IdSchema,
+        sourceStart: TicksSchema,
+        sourceEnd: TicksSchema,
+        /** Transcript words behind the operation (untrusted text). */
+        text: z.string().max(500).optional()
+      })
+    )
+    .default([])
 });
 export type PlanOperation = z.infer<typeof PlanOperationSchema>;
 
-export const EditPlanStrategySchema = z.enum(["remove_silence"]);
+export const EditPlanStrategySchema = z.enum(["remove_silence", "remove_words", "keep_segments"]);
 export type EditPlanStrategy = z.infer<typeof EditPlanStrategySchema>;
 
 export const EditPlanSchema = z.object({
@@ -320,3 +377,46 @@ export const EditPlanSchema = z.object({
   warnings: z.array(z.string().max(500)).default([])
 });
 export type EditPlan = z.infer<typeof EditPlanSchema>;
+
+// ---------------------------------------------------------------------------
+// Transcripts
+
+export const TranscriptWordSchema = z.object({
+  /** Source-media time. */
+  start: TicksSchema,
+  end: TicksSchema,
+  /** Untrusted text. */
+  text: z.string().max(200),
+  confidence: z.number().min(0).max(1)
+});
+export type TranscriptWord = z.infer<typeof TranscriptWordSchema>;
+
+export const TranscriptSegmentSchema = z.object({
+  id: IdSchema,
+  start: TicksSchema,
+  end: TicksSchema,
+  text: z.string().max(5000),
+  confidence: z.number().min(0).max(1),
+  words: z.array(TranscriptWordSchema).max(2000).default([])
+});
+export type TranscriptSegment = z.infer<typeof TranscriptSegmentSchema>;
+
+/**
+ * Speech recognised in one asset. Always provenance "ai_interpretation": the
+ * words come from a model and can be wrong.
+ */
+export const TranscriptSchema = z.object({
+  schemaVersion: z.literal(1),
+  id: IdSchema,
+  projectId: IdSchema,
+  assetId: IdSchema,
+  provenance: z.literal("ai_interpretation"),
+  language: z.string().max(16),
+  engine: z.object({ name: z.string().max(64), model: z.string().max(256), version: z.string().max(64).optional() }),
+  createdAt: z.string(),
+  parameters: z.record(z.string(), z.union([z.number(), z.string(), z.boolean()])).default({}),
+  segments: z.array(TranscriptSegmentSchema).max(100_000),
+  /** Source range that was transcribed. */
+  range: z.object({ start: TicksSchema, end: TicksSchema })
+});
+export type Transcript = z.infer<typeof TranscriptSchema>;

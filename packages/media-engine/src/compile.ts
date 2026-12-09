@@ -47,6 +47,8 @@ export interface CompileOptions {
   outputSize?: { width: number; height: number };
   /** Master loudness normalisation (single-pass loudnorm). */
   loudness?: { integratedLufs: number; truePeakDb: number; lra: number };
+  /** ASS files (times relative to the range start) drawn over the composited picture. */
+  burnIn?: string[];
 }
 
 export interface CompiledGraph {
@@ -358,7 +360,8 @@ export function compileProject(project: VideoProject, options: CompileOptions, f
       outW === width && outH === height
         ? ""
         : `,scale=${outW}:${outH}:force_original_aspect_ratio=decrease:flags=${options.outputSize ? "lanczos" : "bicubic"},pad=${outW}:${outH}:(ow-iw)/2:(oh-ih)/2:color=${hexColor(backgroundColor)}`;
-    graph.push(`[${base}]trim=start=${trimStart}:end=${trimEnd},setpts=PTS-STARTPTS${scale},format=yuv420p[vout]`);
+    const captions = (options.burnIn ?? []).map((f) => `,ass=filename=${filterPath(f)}`).join("");
+    graph.push(`[${base}]trim=start=${trimStart}:end=${trimEnd},setpts=PTS-STARTPTS${captions}${scale},format=yuv420p[vout]`);
     videoLabel = "vout";
   }
 

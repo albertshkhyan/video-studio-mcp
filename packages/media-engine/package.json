@@ -11,6 +11,13 @@
       "default": "./dist/index.js"
     }
   },
-  "files": ["dist"],
-  "dependencies": { "@video-studio/core": "0.1.0", "@video-studio/project-schema": "0.1.0", "@video-studio/timeline": "0.1.0" }
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@video-studio/core": "0.1.0",
+    "@video-studio/project-schema": "0.1.0",
+    "@video-studio/timeline": "0.1.0",
+    "@video-studio/subtitle-engine": "0.1.0"
+  }
 }

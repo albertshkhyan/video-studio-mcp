@@ -13,6 +13,12 @@ export interface RunOptions {
   maxStderrBytes?: number;
   /** Exit codes treated as success (default [0]). */
   okCodes?: number[];
+  /** Text written to the child's stdin (stdin is closed otherwise). */
+  input?: string;
+  /** Hint shown when the executable is not found. */
+  missingHint?: string;
+  /** Extra environment variables for the child (added to the minimal environment). */
+  env?: Record<string, string>;
 }
 
 export interface RunResult {
@@ -72,7 +78,12 @@ export function runProcess(command: string, args: readonly string[], options: Ru
     }
     let child;
     try {
-      child = spawn(command, args, { shell: false, stdio: ["ignore", "pipe", "pipe"], env: childEnv(), windowsHide: true });
+      child = spawn(command, args, {
+        shell: false,
+        stdio: [options.input !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
+        env: { ...childEnv(), ...options.env },
+        windowsHide: true
+      });
     } catch (error) {
       reject(new StudioError("dependency_missing", `Could not start ${command}: ${(error as Error).message}`));
       return;
@@ -86,14 +97,27 @@ export function runProcess(command: string, args: readonly string[], options: Ru
     const outLines = lineSplitter(options.onStdoutLine);
     const errLines = lineSplitter(options.onStderrLine);
 
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
+    if (options.input !== undefined && child.stdin) {
+      child.stdin.on("error", () => {
+        // The child may exit before reading everything; its exit code reports the problem.
+      });
+      child.stdin.end(options.input, "utf8");
+    }
+    const childOut = child.stdout;
+    const childErr = child.stderr;
+    if (!childOut || !childErr) {
+      child.kill("SIGKILL");
+      reject(new StudioError("process_failed", `Could not open pipes to ${command}.`));
+      return;
+    }
+    childOut.setEncoding("utf8");
+    childErr.setEncoding("utf8");
+    childOut.on("data", (chunk: string) => {
       outLines.push(chunk);
       if (stdout.length + chunk.length <= maxStdout) stdout += chunk;
       else stdoutTruncated = true;
     });
-    child.stderr.on("data", (chunk: string) => {
+    childErr.on("data", (chunk: string) => {
       errLines.push(chunk);
       stderr += chunk;
       if (stderr.length > maxStderr) stderr = stderr.slice(stderr.length - maxStderr);
@@ -124,7 +148,7 @@ export function runProcess(command: string, args: readonly string[], options: Ru
       finish(() =>
         reject(
           error.code === "ENOENT"
-            ? new StudioError("dependency_missing", `${command} was not found.`, "Install it (macOS: brew install ffmpeg) or set ffmpegPath/ffprobePath in video-studio.config.json.")
+            ? new StudioError("dependency_missing", `${command} was not found.`, options.missingHint ?? "Install it (macOS: brew install ffmpeg) or set ffmpegPath/ffprobePath in video-studio.config.json.")
             : new StudioError("process_failed", `${command} failed to start: ${error.message}`)
         )
       );

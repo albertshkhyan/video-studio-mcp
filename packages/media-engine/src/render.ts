@@ -3,6 +3,8 @@ import { rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { StudioError } from "@video-studio/core";
 import { type Ticks, type VideoProject, TICKS_PER_SECOND } from "@video-studio/project-schema";
+import { projectDuration } from "@video-studio/timeline";
+import { prepareBurnIn } from "./captions.js";
 import { type CompileRange, compileProject } from "./compile.js";
 import type { Ffmpeg, FfmpegCapabilities } from "./ffmpeg.js";
 import { type AudioCodec, CONTAINER_RULES, type ExportSettings, type VideoCodec } from "./presets.js";
@@ -99,6 +101,18 @@ export async function renderProject(ffmpeg: Ffmpeg, request: RenderRequest): Pro
   const caps = await ffmpeg.capabilities();
   const rules = CONTAINER_RULES[settings.container];
   const withVideo = rules.video.length > 0;
+  const window = request.range ?? { start: 0, end: projectDuration(project) };
+  const captions = withVideo ? await prepareBurnIn(ffmpeg, project, window) : { files: [], cleanup: async () => undefined };
+  try {
+    return await renderCompiled(ffmpeg, request, caps, withVideo, captions.files);
+  } finally {
+    await captions.cleanup();
+  }
+}
+
+async function renderCompiled(ffmpeg: Ffmpeg, request: RenderRequest, caps: FfmpegCapabilities, withVideo: boolean, burnIn: string[]): Promise<RenderResult> {
+  const { project, settings } = request;
+  const rules = CONTAINER_RULES[settings.container];
   const compiled = compileProject(
     project,
     {
@@ -107,7 +121,8 @@ export async function renderProject(ffmpeg: Ffmpeg, request: RenderRequest): Pro
       ...(request.range ? { range: request.range } : {}),
       ...(request.previewHeight ? { maxHeight: request.previewHeight } : {}),
       ...(settings.width && settings.height ? { outputSize: { width: settings.width, height: settings.height } } : {}),
-      ...(settings.loudness ? { loudness: settings.loudness } : {})
+      ...(settings.loudness ? { loudness: settings.loudness } : {}),
+      ...(burnIn.length ? { burnIn } : {})
     },
     ffmpeg
   );
@@ -198,10 +213,16 @@ export async function renderProject(ffmpeg: Ffmpeg, request: RenderRequest): Pro
 /** Render one timeline frame to a PNG/JPEG (no audio). */
 export async function renderFrame(ffmpeg: Ffmpeg, project: VideoProject, at: Ticks, output: string, maxHeight?: number, signal?: AbortSignal): Promise<{ output: string; width: number; height: number }> {
   const frame = Math.round((TICKS_PER_SECOND * project.settings.frameRate.den) / project.settings.frameRate.num);
-  const compiled = compileProject(project, { video: true, audio: false, range: { start: at, end: at + frame }, ...(maxHeight ? { maxHeight } : {}) }, ffmpeg);
-  const args = ["-y", "-loglevel", "error", ...compiled.inputArgs, "-filter_complex", compiled.filterComplex, "-map", `[${compiled.videoLabel}]`, "-frames:v", "1"];
-  if (output.endsWith(".jpg") || output.endsWith(".jpeg")) args.push("-q:v", "2");
-  args.push("-update", "1", ffmpeg.outputArg(output));
-  await ffmpeg.run(args, { timeoutMs: ffmpeg.config.limits.frameTimeoutMs, ...(signal ? { signal } : {}) });
-  return { output, width: compiled.outputWidth, height: compiled.outputHeight };
+  const range = { start: at, end: at + frame };
+  const captions = await prepareBurnIn(ffmpeg, project, range);
+  try {
+    const compiled = compileProject(project, { video: true, audio: false, range, ...(maxHeight ? { maxHeight } : {}), ...(captions.files.length ? { burnIn: captions.files } : {}) }, ffmpeg);
+    const args = ["-y", "-loglevel", "error", ...compiled.inputArgs, "-filter_complex", compiled.filterComplex, "-map", `[${compiled.videoLabel}]`, "-frames:v", "1"];
+    if (output.endsWith(".jpg") || output.endsWith(".jpeg")) args.push("-q:v", "2");
+    args.push("-update", "1", ffmpeg.outputArg(output));
+    await ffmpeg.run(args, { timeoutMs: ffmpeg.config.limits.frameTimeoutMs, ...(signal ? { signal } : {}) });
+    return { output, width: compiled.outputWidth, height: compiled.outputHeight };
+  } finally {
+    await captions.cleanup();
+  }
 }

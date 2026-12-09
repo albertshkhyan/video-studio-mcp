@@ -75,6 +75,50 @@ ${media_paths}
   );
 
   server.registerPrompt(
+    "caption_and_clean",
+    {
+      title: "Transcribe, clean up fillers and caption",
+      description: "Transcribe the dialogue, cut fillers through a reviewed plan, then generate styled captions that follow the edit.",
+      argsSchema: z.object({
+        project_id: z.string().describe("Project to edit"),
+        caption_preset: z.string().optional().describe("youtube, shorts, reels, tiktok, tutorial, documentary or product_demo"),
+        burn_in: z.string().optional().describe('"yes" to draw captions into the picture')
+      })
+    },
+    ({ project_id, caption_preset, burn_in }) =>
+      user(`Clean up and caption project ${project_id}.
+
+1. list_capabilities section "speech". If transcription is unavailable, tell me what to install and stop.
+2. get_timeline; find the main dialogue asset. transcribe_audio on it with keep_fillers true (follow the job with get_render_status).
+3. remove_fillers. Show me: number of cuts, total time removed, the lowest-confidence matches with their text, and warnings. Wait for my approval, then apply_edit_plan (or only the operations I approve).
+4. generate_subtitles with preset ${caption_preset ?? "youtube"}${burn_in === "yes" ? " and burn_in true" : ""}. Show me the first cues and point out names, numbers and terms I should proofread (the transcript is a model interpretation).
+5. ${burn_in === "yes" ? "render_frame at two moments with captions and look at them: legible, inside the safe area, not covering faces or UI. Report only what you saw." : "export_timeline as srt so I can upload it separately."}`)
+  );
+
+  server.registerPrompt(
+    "narrate_outline",
+    {
+      title: "Narrate a video from an outline",
+      description: "Turn an outline into a narration script, synthesise it with a local voice and duck the music under it.",
+      argsSchema: z.object({
+        project_id: z.string().describe("Project to narrate"),
+        outline: z.string().describe("Outline or script, one point per line")
+      })
+    },
+    ({ project_id, outline }) =>
+      user(`Add narration to project ${project_id} from this outline:
+
+${outline}
+
+1. list_voices. If narration is unavailable, tell me what to install and stop. Tell me each voice's licence; pick one that allows my use, or ask.
+2. get_timeline and the markers/scenes (detect_scenes if useful) to see where each point belongs.
+3. Write a short narration script: one segment per point, about 2.5 words per second of the section it covers. Show it to me with proposed start times and wait for my approval.
+4. generate_narration with the approved segments and their "at" times.
+5. If there is a music track: apply_audio_ducking with trigger "clips" and the narration track as trigger_track_id (about -12 dB).
+6. render_segment of the first section so I can listen; report any segment that runs into the next one.`)
+  );
+
+  server.registerPrompt(
     "quality_check",
     {
       title: "Quality check an edit",
@@ -90,6 +134,7 @@ Measured:
 - analyze_audio on the main dialogue asset(s): loudness vs -14 LUFS / -1 dBTP, clipping risk, long silences.
 - detect_black_frames and detect_frozen_frames on the main video asset(s).
 - If an export exists, validate_export on it.
+- Subtitle tracks: cues that overlap, run past the timeline end, are on screen < 0.7 s, or have lines longer than the track's caption style allows.
 
 Visual review:
 - render_frame at the start, the end, each transition and two random points; describe what you see.

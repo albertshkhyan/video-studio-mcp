@@ -101,8 +101,12 @@ export function trackView(track: Track, assets: Map<string, Asset>, cueLimit: nu
     ...(track.language ? { language: track.language } : {}),
     ...(track.kind === "subtitle"
       ? {
+          burn_in: track.burnIn,
+          ...(track.captionStyle ? { caption_style: { preset: track.captionStyle.preset, position: track.captionStyle.position, font_size: track.captionStyle.fontSize, highlight: track.captionStyle.highlight } } : {}),
           cue_count: track.cues.length,
-          cues: track.cues.slice(0, cueLimit).map((q) => ({ cue_id: q.id, start: sec(q.start), end: sec(q.end), text: q.text, ...(q.speaker ? { speaker: q.speaker } : {}) })),
+          cues: track.cues
+            .slice(0, cueLimit)
+            .map((q) => ({ cue_id: q.id, start: sec(q.start), end: sec(q.end), text: q.text, ...(q.speaker ? { speaker: q.speaker } : {}), ...(q.words?.length ? { word_timed: true } : {}) })),
           ...(track.cues.length > cueLimit ? { cues_truncated: `Showing ${cueLimit} of ${track.cues.length}. Use export_timeline format srt/vtt/json for all cues.` } : {})
         }
       : { clips: track.clips.map((c) => clipView(c, assets)) })

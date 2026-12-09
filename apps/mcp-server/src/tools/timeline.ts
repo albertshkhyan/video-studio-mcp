@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import * as z from "zod/v4";
 import { StudioError } from "@video-studio/core";
-import { parseSubtitles } from "@video-studio/media-engine";
+import { parseSubtitles } from "@video-studio/subtitle-engine";
 import { EFFECT_CATALOG, type Transform, type VideoProject, getEffectDefinition, rationalFromNumber } from "@video-studio/project-schema";
 import {
   type EditTools,

@@ -4,6 +4,8 @@ import * as z from "zod/v4";
 import { type StudioError, describeConfig, toStudioError } from "@video-studio/core";
 import { CONTAINER_RULES, EXPORT_PRESETS, type FfmpegCapabilities } from "@video-studio/media-engine";
 import { EFFECT_CATALOG, PROJECT_SCHEMA_VERSION } from "@video-studio/project-schema";
+import { CAPTION_PRESETS } from "@video-studio/subtitle-engine";
+import { engineStatus } from "../engines.js";
 import type { Studio } from "../studio.js";
 import { SERVER_NAME, SERVER_VERSION } from "../studio.js";
 import { respond } from "../util.js";
@@ -21,9 +23,8 @@ const CORE_FILTERS: Record<string, string[]> = {
 
 /** Features from the roadmap that are not implemented, stated plainly. */
 const PLANNED = [
-  { feature: "Transcription and generated subtitles", engine: "whisper.cpp (MIT)", status: "planned" },
-  { feature: "Narration / text-to-speech", engine: "Piper (check each voice model licence)", status: "planned" },
-  { feature: "Burned-in and styled captions (ASS)", engine: "FFmpeg with libass", status: "planned" },
+  { feature: "Subtitle translation, speaker diarization", engine: "optional adapters", status: "planned" },
+  { feature: "Narration sync to scenes, script import from files", engine: "Piper + edit planner", status: "planned" },
   { feature: "Face / object detection, OCR, semantic search, summaries", engine: "optional local models", status: "planned" },
   { feature: "Blurry-frame detection, beat detection", engine: "FFmpeg / OpenCV", status: "planned" },
   { feature: "Highlights, jump cuts, music sync, reframing to vertical", engine: "edit planner strategies", status: "planned" },
@@ -45,9 +46,9 @@ export const systemTools: ToolModule = (server, studio) => {
     "list_capabilities",
     {
       title: "List capabilities",
-      description: `What this server can do on this machine: effects and transitions (with parameters, ranges and whether this FFmpeg build supports them), export presets, containers and codecs, hardware encoders, analysis kinds, and features that are planned but not available. Check it before promising a result.`,
+      description: `What this server can do on this machine: effects and transitions (with parameters, ranges and whether this FFmpeg build supports them), export presets, containers and codecs, hardware encoders, analysis kinds, speech engines (transcription, narration) and caption presets, and features that are planned but not available. Check it before promising a result.`,
       inputSchema: z.strictObject({
-        section: z.enum(["all", "effects", "export", "analysis", "planned"]).default("all")
+        section: z.enum(["all", "effects", "export", "analysis", "speech", "planned"]).default("all")
       }),
       annotations: READ_ONLY
     },
@@ -92,7 +93,23 @@ export const systemTools: ToolModule = (server, studio) => {
               { kind: "frozen_frames", tool: "detect_frozen_frames", provenance: "measured" },
               { kind: "loudness", tool: "analyze_audio", provenance: "measured" }
             ],
-            edit_plan_strategies: ["remove_silence"]
+            edit_plan_strategies: [
+              { strategy: "remove_silence", needs: "silence analysis (run automatically)" },
+              { strategy: "remove_words", needs: "transcribe_audio" },
+              { strategy: "keep_segments", needs: "transcribe_audio" }
+            ]
+          };
+        }
+        if (section === "all" || section === "speech") {
+          const engines = await engineStatus(studio);
+          data.speech = {
+            transcription: { ...engines.transcription, tools: ["transcribe_audio", "get_transcript", "search_transcript", "generate_subtitles", "remove_fillers"], provenance: "ai_interpretation" },
+            narration: { ...engines.narration, tools: ["list_voices", "generate_narration"] },
+            captions: {
+              presets: CAPTION_PRESETS.map((p) => ({ id: p.id, name: p.name, description: p.description })),
+              burn_in: c ? (c.filters.has("ass") ? "available" : "unavailable: this FFmpeg has no libass 'ass' filter") : "unknown",
+              exports: ["srt", "vtt", "ass", "json"]
+            }
           };
         }
         if (section === "all" || section === "planned") data.planned = PLANNED;
@@ -136,7 +153,7 @@ export const systemTools: ToolModule = (server, studio) => {
             encoders: Object.fromEntries(encoders.map((e) => [e, c.encoders.has(e)])),
             hardware_encoders: c.hardwareEncoders,
             optional_filters: Object.fromEntries(optionalFilters.map((f) => [f, c.filters.has(f)])),
-            optional_engines: { "whisper.cpp": "not integrated yet", piper: "not integrated yet" }
+            optional_engines: await engineStatus(studio)
           }
         };
       })
@@ -187,6 +204,15 @@ export const systemTools: ToolModule = (server, studio) => {
         const { caps: c } = await caps(studio);
         const data: Record<string, unknown> = {
           server: { name: SERVER_NAME, license: "Apache-2.0" },
+          optional_engines: [
+            { name: "whisper.cpp", license: "MIT", bundled: false, note: "Run as a separate program. Whisper ggml models are MIT (OpenAI Whisper weights)." },
+            {
+              name: "Piper",
+              license: "GPL-3.0 (piper1-gpl) / MIT (archived rhasspy/piper)",
+              bundled: false,
+              note: "Run as a separate program, never linked. Each voice model has its own licence, recorded per voice in the config and on every narration asset."
+            }
+          ],
           runtime_dependencies: [
             { name: "@modelcontextprotocol/server", license: "Apache-2.0", bundled: true },
             { name: "@modelcontextprotocol/core", license: "Apache-2.0", bundled: true },
@@ -235,7 +261,8 @@ export const systemTools: ToolModule = (server, studio) => {
           data: {
             server: { name: SERVER_NAME, version: SERVER_VERSION, started_at: studio.startedAt, node: process.version },
             config: describeConfig(studio.config),
-            ffmpeg: c ? { ok: true, version: c.ffmpegVersion, license: c.license.summary, hardware_encoders: c.hardwareEncoders } : { ok: false, error: error?.toJSON() },
+            ffmpeg: c ? { ok: true, version: c.ffmpegVersion, license: c.license.summary, hardware_encoders: c.hardwareEncoders, libass: c.filters.has("ass") } : { ok: false, error: error?.toJSON() },
+            speech_engines: await engineStatus(studio),
             jobs_interrupted_at_startup: studio.recoveredJobs,
             recent_failed_jobs: failed
           }

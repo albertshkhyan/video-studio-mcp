@@ -1,4 +1,6 @@
 import {
+  type CaptionStyle,
+  type CueWord,
   type Clip,
   type EffectInstance,
   type Keyframe,
@@ -194,13 +196,57 @@ function clearRange(track: Track, start: Ticks, end: Ticks, ctx: EditContext): v
     }
   }
   const kept: SubtitleCue[] = [];
+  const add = (cue: SubtitleCue | undefined) => cue && kept.push(cue);
   for (const cue of track.cues) {
     if (cue.start >= end || cue.end <= start) kept.push(cue);
-    else if (cue.start < start && cue.end > end) kept.push({ ...cue, end: cue.end - (end - start) });
-    else if (cue.start < start) kept.push({ ...cue, end: start });
-    else if (cue.end > end) kept.push({ ...cue, start: end });
+    else if (cue.start < start && cue.end > end) add(cutCue({ ...cue, end: cue.end - (end - start) }, cue, start, end));
+    else if (cue.start < start) add(cutCue({ ...cue, end: start }, cue, start, end));
+    else if (cue.end > end) add(cutCue({ ...cue, start: end }, cue, start, end));
   }
   track.cues = kept;
+}
+
+/**
+ * Keep a cue's word timings and text in step with a ripple cut of [start, end):
+ * words mostly inside the cut are dropped from both, words after it move up
+ * when the cue itself is not shifted later (it spans the cut).
+ */
+function cutCue(next: SubtitleCue, original: SubtitleCue, start: Ticks, end: Ticks): SubtitleCue | undefined {
+  if (!original.words?.length) return next;
+  const delta = end - start;
+  const spans = original.start < start && original.end > end;
+  const lines = original.text.split("\n").map((l) => l.trim().split(/\s+/).filter(Boolean));
+  const keep = original.words.map((w) => {
+    const mid = (w.start + w.end) / 2;
+    return mid < start || mid >= end;
+  });
+  const words = original.words
+    .filter((_, i) => keep[i])
+    .map((w) => {
+      const before = (w.start + w.end) / 2 < start;
+      let a = before ? w.start : Math.max(w.start, end);
+      let b = before ? Math.min(w.end, start) : w.end;
+      if (spans && !before) {
+        a -= delta;
+        b -= delta;
+      }
+      a = Math.max(next.start, Math.min(a, next.end));
+      b = Math.max(a, Math.min(b, next.end));
+      return { ...w, start: a, end: b };
+    });
+  if (words.length === 0) return undefined;
+  const aligned = lines.reduce((n, l) => n + l.length, 0) === original.words.length;
+  if (!aligned) {
+    // Text and words disagree (edited by hand): keep the text, drop the timings.
+    const { words: _dropped, ...rest } = next;
+    return rest;
+  }
+  let i = 0;
+  const text = lines
+    .map((line) => line.filter(() => keep[i++]).join(" "))
+    .filter(Boolean)
+    .join("\n");
+  return { ...next, text, words };
 }
 
 function shiftAfter(track: Track, from: Ticks, delta: Ticks, excludeId?: string): void {
@@ -211,6 +257,7 @@ function shiftAfter(track: Track, from: Ticks, delta: Ticks, excludeId?: string)
     if (cue.start >= from) {
       cue.start += delta;
       cue.end += delta;
+      if (cue.words) cue.words = cue.words.map((w) => ({ ...w, start: w.start + delta, end: w.end + delta }));
     }
   }
   if (track.clips.some((c) => c.start < 0) || track.cues.some((c) => c.start < 0)) {
@@ -264,6 +311,7 @@ export function createTrack(
     volume: 1,
     clips: [],
     cues: [],
+    burnIn: false,
     ...(input.language ? { language: input.language } : {})
   };
   const index = input.index === undefined ? project.tracks.length : Math.max(0, Math.min(input.index, project.tracks.length));
@@ -278,10 +326,15 @@ export interface TrackPatch {
   locked?: boolean;
   hidden?: boolean;
   volume?: number;
+  burnIn?: boolean;
+  captionStyle?: CaptionStyle;
 }
 
 export function updateTrack(project: VideoProject, trackId: string, patch: TrackPatch): Track {
   const track = requireTrack(project, trackId);
+  if ((patch.burnIn !== undefined || patch.captionStyle !== undefined) && track.kind !== "subtitle") {
+    throw new TimelineError("incompatible", `Track "${track.name}" is not a subtitle track; caption settings apply to subtitle tracks only.`);
+  }
   Object.assign(track, Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)));
   return track;
 }
@@ -692,7 +745,7 @@ export function setSubtitleCues(
   project: VideoProject,
   tools: EditTools,
   trackId: string,
-  cues: Array<{ start: Ticks; end: Ticks; text: string; speaker?: string }>,
+  cues: Array<{ start: Ticks; end: Ticks; text: string; speaker?: string; words?: CueWord[] }>,
   mode: "replace" | "append"
 ): SubtitleCue[] {
   const track = requireTrack(project, trackId);
@@ -705,7 +758,8 @@ export function setSubtitleCues(
       start: snap(project, c.start),
       end: snap(project, c.end),
       text: c.text,
-      ...(c.speaker ? { speaker: c.speaker } : {})
+      ...(c.speaker ? { speaker: c.speaker } : {}),
+      ...(c.words?.length ? { words: c.words.map((w) => ({ start: snap(project, w.start), end: Math.max(snap(project, w.start), snap(project, w.end)), text: w.text })) } : {})
     };
   });
   track.cues = mode === "replace" ? created : [...track.cues, ...created];
@@ -716,4 +770,72 @@ export function setSubtitleCues(
     }
   }
   return created;
+}
+
+// ---------------------------------------------------------------------------
+// Audio ducking
+
+export interface DuckingOptions {
+  /** Linear gain while ducked (0.25 ≈ -12 dB). */
+  duckGain: number;
+  /** Fade down before speech starts (ticks). */
+  attack: Ticks;
+  /** Fade back up after speech ends (ticks). */
+  release: Ticks;
+  /** Replace existing volume keyframes; otherwise clips that have them are refused. */
+  replace: boolean;
+}
+
+/**
+ * Lower the clips of `trackId` under the given timeline ranges by writing
+ * volume keyframes (clip-relative, multiplied with the clip volume).
+ */
+export function applyDucking(
+  project: VideoProject,
+  tools: EditTools,
+  trackId: string,
+  ranges: ReadonlyArray<{ start: Ticks; end: Ticks }>,
+  options: DuckingOptions
+): { clipsChanged: string[]; duckedRanges: number } {
+  const track = requireTrack(project, trackId);
+  assertUnlocked(track);
+  if (track.kind === "subtitle") throw new TimelineError("incompatible", "Subtitle tracks have no audio to duck.");
+  if (options.duckGain < 0 || options.duckGain >= 1) throw new TimelineError("invalid_argument", "The ducked gain must be between 0 and 1.");
+  // Merge ranges whose fades would overlap.
+  const sorted = [...ranges].filter((r) => r.end > r.start).sort((a, b) => a.start - b.start);
+  const merged: Array<{ start: Ticks; end: Ticks }> = [];
+  for (const r of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && r.start - options.attack <= last.end + options.release) last.end = Math.max(last.end, r.end);
+    else merged.push({ ...r });
+  }
+  const changed: string[] = [];
+  for (const clip of track.clips) {
+    const end = clipEnd(clip);
+    const hits = merged.filter((r) => r.start - options.attack < end && r.end + options.release > clip.start);
+    if (hits.length === 0) continue;
+    const existing = clip.keyframes.filter((k) => k.property === "volume");
+    if (existing.length && !options.replace) {
+      throw new TimelineError("conflict", `Clip ${clip.id} already has volume keyframes.`, "Pass replace: true to overwrite them.");
+    }
+    const points = new Map<Ticks, number>();
+    const put = (at: Ticks, value: number) => {
+      const local = Math.max(0, Math.min(clip.duration, at - clip.start));
+      // A ducked value wins over a full-level value at the same instant.
+      points.set(local, Math.min(points.get(local) ?? Infinity, value));
+    };
+    for (const r of hits) {
+      put(r.start - options.attack, 1);
+      put(r.start, options.duckGain);
+      put(r.end, options.duckGain);
+      put(r.end + options.release, 1);
+    }
+    clip.keyframes = [
+      ...clip.keyframes.filter((k) => k.property !== "volume"),
+      ...[...points.entries()].sort((a, b) => a[0] - b[0]).map(([at, value]) => ({ property: "volume" as const, at, value, interpolation: "linear" as const }))
+    ];
+    changed.push(clip.id);
+  }
+  if (changed.length === 0) tools.warn("No clip on the track overlaps the ranges to duck under.");
+  return { clipsChanged: changed, duckedRanges: merged.length };
 }

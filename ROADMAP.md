@@ -1,6 +1,6 @@
 # Roadmap
 
-The MVP covers the core loop: project → media → timeline edits → measured analysis → reviewed automatic edits → validated export.
+0.1 covers the core loop: project → media → timeline edits → measured analysis → reviewed automatic edits → validated export.
 
 Each milestone below adds real capability behind the same project format. Every engine stays optional: core editing never requires an AI model, a GPU or a network connection.
 
@@ -15,16 +15,18 @@ Each milestone below adds real capability behind the same project format. Every 
 - Subtitles: SRT/VTT import and export
 - Security: path guard, protocol whitelist, no shell, timeouts, protected source media
 
-## 0.2: Words
+## 0.2: Words (done)
 
-- Transcription with whisper.cpp (optional adapter): transcript resources, word timestamps, subtitles generated from speech
-- Transcript-based editing: select or remove footage by what is said; filler-word removal plans
-- Styled and burned-in captions (ASS, through FFmpeg with libass), with caption presets for Shorts, Reels, TikTok, tutorials and documentaries
-- Narration with Piper (optional), recording each voice model's licence; ducking music under the voice
+- Transcription with whisper.cpp (optional adapter): stored transcripts with sentence segments, word timestamps and confidence (`ai_interpretation`), transcript resources, search mapped to the current timeline
+- Transcript-based editing plans: `remove_words` (filler words by default, or any phrase) and `keep_segments` (keep only chosen sentences)
+- Captions generated from speech through the current edit, with word timings that follow later ripple edits; seven presets; word highlighting and karaoke; ASS export; burn-in through FFmpeg with libass
+- Narration with Piper (optional): script segments placed on a narration track, each voice's licence recorded on its assets; ducking by clips, by transcribed speech or by ranges
+
+Moved to later milestones: subtitle translation and speaker diarization (optional adapters, 0.4), syncing narration to detected scenes (0.4).
 
 ## 0.3: Audio studio and colour
 
-- EQ, limiter, voice enhancement, crossfades, ducking, mono/stereo, pitch and time stretch (Rubber Band when available)
+- EQ, limiter, voice enhancement, crossfades, mono/stereo, pitch and time stretch (Rubber Band when available)
 - Beat detection and cutting to music
 - Audio QA report: clipping, noise floor, level consistency
 - Colour: curves, lift/gamma/gain, colour matching, scopes (histogram, waveform, parade, vectorscope), before/after frames, OpenColorIO evaluation
@@ -34,6 +36,7 @@ Each milestone below adds real capability behind the same project format. Every 
 - Plan strategies: jump cuts, highlights, short-form cutdowns, repeated-take removal, B-roll suggestions, alternative versions
 - Reframing horizontal to vertical, with subject tracking through an optional vision adapter
 - Optional local AI analysis (faces, objects, OCR, scene description, semantic search), stored as `ai_interpretation` and kept apart from measurements
+- Subtitle translation and speaker diarization through optional adapters; narration synced to scenes
 - Visual QA pipeline: subtitle overflow, unexpected gaps, broken transitions, A/V sync, with machine- and human-readable reports
 
 ## 0.5: Studio and interchange
