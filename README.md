@@ -2,19 +2,25 @@
 
 A local-first [Model Context Protocol](https://modelcontextprotocol.io) server that lets AI agents (Claude Code, Cursor, Codex and other MCP clients) edit, analyse and export video with FFmpeg.
 
-The agent works on a saved, editable project, not on files. It imports media, builds a multi-track timeline, trims and arranges clips, adds effects and transitions, and runs measured analyses (silence, scene cuts, black or frozen frames, loudness). Automatic edits are proposed as plans that a person can review before they are applied. The agent can also look at rendered frames, and every export is checked with ffprobe.
+The agent works on a saved, editable project, not on files. It imports media, builds a multi-track timeline, trims and arranges clips, adds effects and transitions, and runs measured analyses (silence, scene cuts, black or frozen frames, loudness). With the optional local speech engines it also transcribes speech, edits by what is said, generates styled captions and adds narration. Automatic edits are proposed as plans that a person can review before they are applied. The agent can also look at rendered frames, and every export is checked with ffprobe.
 
 - **Non-destructive:** source media is never modified or overwritten. Every edit is undoable.
 - **Local and free:** no accounts, no paid APIs, no network access. FFmpeg does the work.
 - **Frame-accurate:** time is stored as integer ticks (705,600,000 per second), so NTSC rates such as 29.97 stay exact.
 - **Honest capabilities:** effects that are not implemented are refused, never approximated. `list_capabilities` reports what this machine supports.
 
-> **Status: MVP (0.1).** The core editing, analysis, planning and export pipeline works end to end. Transcription, narration, styled captions, AI vision and the visual studio are on the [roadmap](ROADMAP.md).
+> **Status: 0.2 ("Words").** The core editing, analysis, planning and export pipeline works end to end, plus transcription, transcript-based editing, styled and burned-in captions, and narration. Audio and colour tools, AI vision and the visual studio are on the [roadmap](ROADMAP.md).
 
 ## Requirements
 
 - Node.js 20.3 or later
 - FFmpeg and FFprobe on `PATH`, or set their paths in the config (macOS: `brew install ffmpeg`)
+
+Optional, each enabling more tools (`list_capabilities` section `speech` shows what works):
+
+- **Burned-in captions:** an FFmpeg built with libass. Homebrew's plain `ffmpeg` lacks it; `brew install ffmpeg-full` has it (point `ffmpegPath`/`ffprobePath` at `/opt/homebrew/opt/ffmpeg-full/bin/`). Without it, captions still export as SRT, VTT and ASS.
+- **Transcription:** [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (`brew install whisper-cpp`) and a ggml model, e.g. `ggml-base.en.bin` or `ggml-small.bin`.
+- **Narration:** [Piper](https://github.com/OHF-Voice/piper1-gpl) (`pip install piper-tts`) and voice models (`.onnx` + `.onnx.json`). Check each voice's licence on its model card and record it in the config.
 
 ## Install and build
 
@@ -32,7 +38,10 @@ Check that everything works (this generates small test clips with FFmpeg, then d
 npm test             # unit + engine integration tests
 npm run fixtures     # generate test media into fixtures/generated
 npm run smoke        # build, start the server over stdio, run 53 tool calls
+npm run smoke:speech # transcription, filler cuts, captions (with burn-in), narration, ducking
 ```
+
+`smoke:speech` needs whisper.cpp with a model and macOS `say` (to make a speech clip); it skips otherwise. Piper is replaced by a stub there, so it checks the narration contract, not voice quality.
 
 ## Connect an MCP client
 
@@ -72,6 +81,10 @@ Environment variables override individual settings.
 | `preview.maxHeight` | | `540` | Height of preview frames |
 | `history.limit` | | `100` | Undo steps kept per project |
 | `logLevel` | `VIDEO_STUDIO_LOG_LEVEL` | `info` | Logs go to stderr as JSON lines |
+| `engines.whisper.path` / `.model` | `VIDEO_STUDIO_WHISPER` / `VIDEO_STUDIO_WHISPER_MODEL` | `whisper-cli` / none | whisper.cpp binary and ggml model; transcription is off without a model |
+| `engines.whisper.language` / `.threads` | | `auto` / `4` | Default spoken language and CPU threads |
+| `engines.piper.path` | `VIDEO_STUDIO_PIPER` | `piper` | Piper binary |
+| `engines.piper.voices` | | `[]` | `{ id, model, license, attribution?, language? }` per voice; the licence is recorded on every narration asset |
 
 Relative paths in the config file are resolved from the config file's folder, and `~` means your home folder.
 
@@ -83,14 +96,17 @@ Relative paths in the config file are resolved from the config file's folder, an
 | Media | `import_media` `inspect_media` `list_assets` `relink_asset` `remove_asset` `generate_thumbnails` `extract_frames` `generate_contact_sheet` `generate_waveform` `extract_audio` |
 | Timeline | `get_timeline` `create_track` `update_track` `remove_track` `add_clip` `update_clip` `remove_clip` `split_clip` `trim_clip` (trim, ripple, roll, slip, slide) `move_clip` `ripple_delete` `set_clip_speed` `add_keyframe` `add_transition` `apply_effect` `remove_effect` `add_marker` `remove_marker` `update_subtitles` |
 | Analysis | `analyze_video` `detect_silence` `detect_scenes` `detect_black_frames` `detect_frozen_frames` `analyze_audio` `get_analysis` |
-| Automatic editing | `create_edit_plan` `remove_silence` `preview_edit_plan` `apply_edit_plan` `reject_edit_plan` `list_edit_plans` |
-| Rendering | `render_frame` `render_segment` `render_video` `get_render_status` `cancel_render` `validate_export` `export_timeline` (JSON, SRT, VTT) |
+| Automatic editing | `create_edit_plan` (remove_silence, remove_words, keep_segments) `remove_silence` `remove_fillers` `preview_edit_plan` `apply_edit_plan` `reject_edit_plan` `list_edit_plans` |
+| Speech and captions | `transcribe_audio` `get_transcript` `search_transcript` `generate_subtitles` `apply_caption_style` `remove_fillers` `list_voices` `generate_narration` `apply_audio_ducking` |
+| Rendering | `render_frame` `render_segment` `render_video` `get_render_status` `cancel_render` `validate_export` `export_timeline` (JSON, SRT, VTT, ASS) |
 | System | `list_capabilities` `check_dependencies` `get_system_resources` `get_license_report` `get_diagnostics` |
 
 The server also offers:
 
-- **Resources:** projects, timelines, analysis results, edit plans, the effect catalog and the export presets, under `video-studio://…`.
-- **Prompts:** `tighten_talking_head`, `rough_cut`, `export_for_platform` and `quality_check`.
+- **Resources:** projects, timelines, analysis results, transcripts, edit plans, the effect catalog, export presets and caption presets, under `video-studio://…`.
+- **Prompts:** `tighten_talking_head`, `rough_cut`, `caption_and_clean`, `narrate_outline`, `export_for_platform` and `quality_check`.
+
+**Captions:** presets `youtube`, `shorts`, `reels`, `tiktok`, `tutorial`, `documentary` and `product_demo`, scaled to the project size, with word highlighting or karaoke timing. Captions are built through the current edit and keep word timings, so later cuts keep them in sync. Transcripts are stored as `ai_interpretation`, never as measurements.
 
 **Effects:** fade in/out, colour adjust, colour temperature, black and white, blur, sharpen, vignette, film grain, chromatic aberration, chroma key, denoise, stabilise, 3D LUT, audio fades, audio denoise, high-pass, compressor.
 
@@ -121,8 +137,11 @@ apps/mcp-server        MCP server (tools, resources, prompts)
 packages/project-schema  Versioned project format (Zod), time maths, effect catalog
 packages/timeline        Editing operations, undo/redo (pure functions, no I/O)
 packages/core            Config, path guard, safe subprocesses, jobs, project store
-packages/media-engine    FFmpeg: probe, filter-graph compiler, render, analysis, validation
-packages/edit-planner    Edit plans (remove silence)
+packages/subtitle-engine Subtitle formats (SRT, VTT, ASS), caption presets, word-to-caption segmentation
+packages/media-engine    FFmpeg: probe, filter-graph compiler, render, burn-in, analysis, validation
+packages/edit-planner    Edit plans (remove silence, remove words, keep transcript segments)
+integrations/whisper     whisper.cpp adapter (transcription)
+integrations/piper       Piper adapter (narration)
 scripts/                 Fixture generator
 tests/                   Engine integration tests against real FFmpeg
 ```

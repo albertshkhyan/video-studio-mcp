@@ -8,6 +8,7 @@ import {
   type TrackKind,
   type VideoProject,
   framesToTicks,
+  invert,
   scaleTicks,
   snapToFrame
 } from "@video-studio/project-schema";
@@ -146,4 +147,41 @@ export function sliceKeyframes(keyframes: readonly Keyframe[], from: Ticks, to: 
 export function speedIsValid(speed: Rational): boolean {
   const v = speed.num / speed.den;
   return v >= 0.1 && v <= 16;
+}
+
+export interface TimelineSpan {
+  trackId: string;
+  clipId: string;
+  start: Ticks;
+  end: Ticks;
+}
+
+/**
+ * Where a source range of an asset appears on the timeline: one span per
+ * enabled clip that shows part of it (a range can appear several times, or
+ * not at all if it was cut).
+ */
+export function sourceRangeToTimeline(
+  project: VideoProject,
+  assetId: string,
+  srcStart: Ticks,
+  srcEnd: Ticks,
+  options: { trackIds?: readonly string[] } = {}
+): TimelineSpan[] {
+  const out: TimelineSpan[] = [];
+  for (const track of project.tracks) {
+    if (track.kind === "subtitle") continue;
+    if (options.trackIds && !options.trackIds.includes(track.id)) continue;
+    for (const clip of track.clips) {
+      if (!clip.enabled || clip.assetId !== assetId) continue;
+      const from = Math.max(srcStart, clip.sourceIn);
+      const to = Math.min(srcEnd, sourceOut(clip));
+      if (to <= from) continue;
+      const toTimeline = (src: Ticks) => clip.start + scaleTicks(src - clip.sourceIn, invert(clip.speed));
+      const start = toTimeline(from);
+      const end = Math.min(clipEnd(clip), toTimeline(to));
+      if (end > start) out.push({ trackId: track.id, clipId: clip.id, start, end });
+    }
+  }
+  return out.sort((a, b) => a.start - b.start);
 }

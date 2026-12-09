@@ -1,0 +1,80 @@
+import { accessSync, constants, existsSync } from "node:fs";
+import path from "node:path";
+import { listVoices } from "@video-studio/piper";
+import type { Studio } from "./studio.js";
+
+/** Resolve a command the way the OS would (absolute path, or a search of PATH), without running it. */
+export function findExecutable(command: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const runnable = (p: string) => {
+    try {
+      accessSync(p, constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (command.includes("/") || command.includes("\\")) return runnable(command) ? command : undefined;
+  const exts = process.platform === "win32" ? (env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";") : [""];
+  for (const dir of (env.PATH ?? "").split(path.delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const candidate = path.join(dir, command + ext);
+      if (runnable(candidate)) return candidate;
+    }
+  }
+  return undefined;
+}
+
+export interface EngineStatus {
+  transcription: { engine: "whisper.cpp"; available: boolean; binary: string; binary_found: boolean; model?: string; model_found: boolean; language: string; reason?: string; hint?: string };
+  narration: {
+    engine: "piper";
+    available: boolean;
+    binary: string;
+    binary_found: boolean;
+    voices: Array<{ id: string; available: boolean; license: string; language?: string; attribution?: string }>;
+    reason?: string;
+    hint?: string;
+  };
+}
+
+/** What the optional speech engines can do on this machine. Nothing is executed. */
+export async function engineStatus(studio: Studio): Promise<EngineStatus> {
+  const { whisper, piper } = studio.config.engines;
+  const whisperBin = findExecutable(whisper.path);
+  const modelFound = Boolean(whisper.model && existsSync(whisper.model));
+  const transcription: EngineStatus["transcription"] = {
+    engine: "whisper.cpp",
+    available: Boolean(whisperBin) && modelFound,
+    binary: whisperBin ?? whisper.path,
+    binary_found: Boolean(whisperBin),
+    ...(whisper.model ? { model: path.basename(whisper.model) } : {}),
+    model_found: modelFound,
+    language: whisper.language
+  };
+  if (!whisperBin) {
+    transcription.reason = `whisper.cpp (${whisper.path}) was not found.`;
+    transcription.hint = "macOS: brew install whisper-cpp. Or set engines.whisper.path in video-studio.config.json.";
+  } else if (!modelFound) {
+    transcription.reason = whisper.model ? `The whisper model file is missing: ${whisper.model}.` : "No whisper model is configured.";
+    transcription.hint = "Download a ggml model (e.g. ggml-base.en.bin or ggml-small.bin, MIT) and set engines.whisper.model in video-studio.config.json.";
+  }
+
+  const piperBin = findExecutable(piper.path);
+  const voices = (await listVoices(piper)).map((v) => ({ id: v.id, available: v.available, license: v.license, ...(v.language ? { language: v.language } : {}), ...(v.attribution ? { attribution: v.attribution } : {}) }));
+  const narration: EngineStatus["narration"] = {
+    engine: "piper",
+    available: Boolean(piperBin) && voices.some((v) => v.available),
+    binary: piperBin ?? piper.path,
+    binary_found: Boolean(piperBin),
+    voices
+  };
+  if (!piperBin) {
+    narration.reason = `Piper (${piper.path}) was not found.`;
+    narration.hint = "Install Piper (pip install piper-tts, GPL-3.0, run as a separate program) or set engines.piper.path.";
+  } else if (!narration.available) {
+    narration.reason = "No Piper voice model is configured or found.";
+    narration.hint = "Download a voice (.onnx + .onnx.json), check its licence on its model card, and add it under engines.piper.voices.";
+  }
+  return { transcription, narration };
+}

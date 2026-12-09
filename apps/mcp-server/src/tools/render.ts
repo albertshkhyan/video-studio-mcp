@@ -11,10 +11,9 @@ import {
   getPreset,
   renderFrame,
   renderProject,
-  toSrt,
-  toVtt,
   validateExport
 } from "@video-studio/media-engine";
+import { captionStyleFor, toAss, toSrt, toVtt } from "@video-studio/subtitle-engine";
 import { type VideoProject, parseRational } from "@video-studio/project-schema";
 import { projectDuration } from "@video-studio/timeline";
 import type { Studio } from "../studio.js";
@@ -295,11 +294,11 @@ Returns when done or after wait_seconds; then poll get_render_status.`,
     "export_timeline",
     {
       title: "Export timeline",
-      description: "Write the edit as data: json (the full canonical project), srt or vtt (cues of a subtitle track). OpenTimelineIO export is planned.",
+      description: "Write the edit as data: json (the full canonical project), or srt, vtt or ass (cues of a subtitle track; ass keeps the caption style, word highlighting and karaoke). OpenTimelineIO export is planned.",
       inputSchema: z.strictObject({
         project_id: ProjectId,
-        format: z.enum(["json", "srt", "vtt"]),
-        track_id: z.string().max(64).optional().describe("Subtitle track for srt/vtt (default: the first subtitle track)"),
+        format: z.enum(["json", "srt", "vtt", "ass"]),
+        track_id: z.string().max(64).optional().describe("Subtitle track for srt/vtt/ass (default: the first subtitle track)"),
         output_path: z.string().max(4096).optional().describe("Absolute output path; default is the project's exports folder"),
         overwrite: z.boolean().default(false)
       }),
@@ -316,7 +315,12 @@ Returns when done or after wait_seconds; then poll get_render_status.`,
           const track = track_id ? project.tracks.find((t) => t.id === track_id) : project.tracks.find((t) => t.kind === "subtitle");
           if (!track || track.kind !== "subtitle") throw new StudioError("not_found", track_id ? `Track ${track_id} is not a subtitle track.` : "The project has no subtitle track.", "Create one with create_track and fill it with update_subtitles.");
           if (track.cues.length === 0) throw new StudioError("invalid_input", `Subtitle track "${track.name}" has no cues.`);
-          body = format === "srt" ? toSrt(track.cues) : toVtt(track.cues);
+          body =
+            format === "srt"
+              ? toSrt(track.cues)
+              : format === "vtt"
+                ? toVtt(track.cues)
+                : toAss(track.cues, track.captionStyle ?? captionStyleFor("youtube", project.settings), { ...project.settings, title: `${project.name} - ${track.name}` });
           detail = { track_id: track.id, cues: track.cues.length };
         }
         const file = await outputPath(studio, project, { requested: output_path, overwrite, kind: "exports", baseName: `${project.name}-r${project.revision}`, extension: format });

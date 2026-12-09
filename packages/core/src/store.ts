@@ -4,12 +4,14 @@ import {
   type AnalysisResult,
   type EditPlan,
   type ProjectSettings,
+  type Transcript,
   type VideoProject,
   AnalysisResultSchema,
   EditPlanSchema,
   IdSchema,
   PROJECT_SCHEMA_VERSION,
   ProjectSettingsSchema,
+  TranscriptSchema,
   VideoProjectSchema
 } from "@video-studio/project-schema";
 import {
@@ -315,6 +317,42 @@ export class ProjectStore {
   async savePlan(plan: EditPlan): Promise<void> {
     const valid = EditPlanSchema.parse(plan);
     await writeJsonAtomic(path.join(this.projectDir(valid.projectId), "plans", `${valid.id}.json`), valid);
+  }
+
+  // ---- transcripts (speech recognised by a model: ai_interpretation) -----
+
+  async saveTranscript(transcript: Transcript): Promise<void> {
+    const valid = TranscriptSchema.parse(transcript);
+    await writeJsonAtomic(path.join(this.projectDir(valid.projectId), "transcripts", `${valid.id}.json`), valid);
+  }
+
+  async getTranscript(projectId: string, transcriptId: string): Promise<Transcript> {
+    this.checkId(transcriptId, "transcript_id");
+    try {
+      return TranscriptSchema.parse(await readJson(path.join(this.projectDir(projectId), "transcripts", `${transcriptId}.json`)));
+    } catch {
+      throw new StudioError("not_found", `Transcript ${transcriptId} not found in project ${projectId}.`, "Create one with transcribe_audio.");
+    }
+  }
+
+  /** Newest first; with `latestPerAsset`, only the newest transcript of each asset. */
+  async listTranscripts(projectId: string, filter: { assetId?: string; latestPerAsset?: boolean } = {}): Promise<Transcript[]> {
+    const dir = path.join(this.projectDir(projectId), "transcripts");
+    let files: string[];
+    try {
+      files = (await readdir(dir)).filter((f) => f.endsWith(".json"));
+    } catch {
+      return [];
+    }
+    const out: Transcript[] = [];
+    for (const f of files) {
+      const parsed = TranscriptSchema.safeParse(await readJson(path.join(dir, f)).catch(() => undefined));
+      if (parsed.success && (!filter.assetId || parsed.data.assetId === filter.assetId)) out.push(parsed.data);
+    }
+    out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    if (!filter.latestPerAsset) return out;
+    const seen = new Set<string>();
+    return out.filter((t) => (seen.has(t.assetId) ? false : (seen.add(t.assetId), true)));
   }
 
   async listPlans(projectId: string): Promise<EditPlan[]> {

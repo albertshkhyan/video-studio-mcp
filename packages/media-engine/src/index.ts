@@ -6,5 +6,5 @@ export * from "./render.js";
 export * from "./validate.js";
 export * from "./analysis.js";
 export * from "./media.js";
-export * from "./subtitles.js";
 export * from "./assets.js";
+export * from "./captions.js";

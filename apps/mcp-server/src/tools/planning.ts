@@ -1,6 +1,6 @@
 import * as z from "zod/v4";
 import { StudioError } from "@video-studio/core";
-import { applyPlanOperations, assetsNeedingSilenceAnalysis, planRemoveSilence } from "@video-studio/edit-planner";
+import { DEFAULT_FILLERS, applyPlanOperations, assetsNeedingSilenceAnalysis, planKeepSegments, planRemoveSilence, planRemoveWords } from "@video-studio/edit-planner";
 import type { EditPlan } from "@video-studio/project-schema";
 import { edit, projectDuration } from "@video-studio/timeline";
 import type { Studio } from "../studio.js";
@@ -9,6 +9,7 @@ import { planView, projectHeader } from "../views.js";
 import { ProjectId } from "./project.js";
 import { PREVIEW_SETTINGS, submitRender } from "./render.js";
 import { EDIT, type ToolModule, outputPath, preflightAssets, runAnalysis } from "./shared.js";
+import { loadTranscripts } from "./words.js";
 
 const PlanId = z.string().min(1).max(64).describe('Edit plan id, e.g. "plan_ab12cd34ef56"');
 
@@ -19,6 +20,22 @@ const RemoveSilenceInput = {
   padding_seconds: z.number().min(0).max(2).default(0.15).describe("Silence kept around speech so words are not clipped"),
   noise_db: z.number().min(-90).max(-10).default(-35).describe("Silence threshold used when an analysis has to be run (dBFS)"),
   analyze_missing: z.boolean().default(true).describe("Run silence detection for assets that have none yet")
+};
+
+const RemoveWordsInput = {
+  words: z
+    .array(z.string().min(1).max(100))
+    .max(200)
+    .optional()
+    .describe(`Words or phrases to cut (case and punctuation ignored). Default: hesitation fillers (${DEFAULT_FILLERS.join(", ")})`),
+  max_trailing_seconds: z.number().min(0).max(2).default(0.25).describe("How far the cut may extend into the pause after the words"),
+  min_confidence: z.number().min(0).max(1).default(0.3).describe("Skip matches the recogniser was less sure about")
+};
+
+const KeepSegmentsInput = {
+  transcript_id: z.string().max(64).optional().describe("keep_segments: transcript the segment ids come from"),
+  segment_ids: z.array(z.string().max(64)).max(2000).optional().describe("keep_segments: transcript segments to keep, from get_transcript / search_transcript"),
+  keep_padding_seconds: z.number().min(0).max(2).default(0.15).describe("keep_segments: source time kept around each kept segment")
 };
 
 export const planningTools: ToolModule = (server, studio: Studio) => {
@@ -61,20 +78,81 @@ export const planningTools: ToolModule = (server, studio: Studio) => {
     };
   }
 
+  function planned(plan: EditPlan, revision: number, extra: Record<string, unknown> = {}) {
+    return {
+      data: {
+        ...planView(plan, revision),
+        ...extra,
+        next_step:
+          plan.operations.length === 0
+            ? "Nothing to remove with these settings."
+            : "Review the operations (reasons, confidence, evidence). preview_edit_plan with render_preview renders the result; apply_edit_plan applies all or selected operation_ids as one undoable edit."
+      }
+    };
+  }
+
+  async function createRemoveWordsPlan(args: { project_id: string; reference_track_id?: string | undefined; words?: string[] | undefined; max_trailing_seconds: number; min_confidence: number }) {
+    const project = await store.load(args.project_id);
+    const transcripts = await loadTranscripts(studio, args.project_id);
+    const plan = planRemoveWords(project, transcripts, {
+      ...(args.reference_track_id ? { referenceTrackId: args.reference_track_id } : {}),
+      ...(args.words?.length ? { words: args.words } : {}),
+      maxTrailingSeconds: args.max_trailing_seconds,
+      minConfidence: args.min_confidence
+    });
+    if (!args.words?.length && transcripts.some((t) => t.parameters.keepFillers === false)) {
+      plan.warnings.push("Some transcripts were made with keep_fillers false, so most fillers are missing from them. Re-run transcribe_audio with keep_fillers true.");
+    }
+    await store.savePlan(plan);
+    return planned(plan, project.revision);
+  }
+
+  async function createKeepSegmentsPlan(args: { project_id: string; reference_track_id?: string | undefined; transcript_id?: string | undefined; segment_ids?: string[] | undefined; keep_padding_seconds: number }) {
+    if (!args.transcript_id || !args.segment_ids?.length) throw new StudioError("invalid_input", "keep_segments needs transcript_id and segment_ids.", "Find segment ids with get_transcript or search_transcript.");
+    const project = await store.load(args.project_id);
+    const transcript = await store.getTranscript(args.project_id, args.transcript_id);
+    const plan = planKeepSegments(project, transcript, {
+      ...(args.reference_track_id ? { referenceTrackId: args.reference_track_id } : {}),
+      transcriptId: transcript.id,
+      segmentIds: args.segment_ids,
+      paddingSeconds: args.keep_padding_seconds
+    });
+    await store.savePlan(plan);
+    return planned(plan, project.revision);
+  }
+
   server.registerTool(
     "create_edit_plan",
     {
       title: "Create edit plan",
       description: `Propose an automatic edit as an inspectable plan. Nothing on the timeline changes until apply_edit_plan.
 
-Strategies:
-- remove_silence: cut pauses from the reference track's audio across all unlocked tracks (keeps them in sync). Uses stored silence analyses and runs missing ones.
-Each operation has timeline start/end, a reason, a confidence score and its evidence (the measured analysis segment). The plan records the project revision; it goes stale if the project changes.
-Planned strategies (not yet available): highlights, jump cuts, beat sync, reframe to vertical, transcript-based selection.`,
-      inputSchema: z.strictObject({ strategy: z.enum(["remove_silence"]).default("remove_silence"), ...RemoveSilenceInput }),
+Strategies (cuts ripple all unlocked tracks so they stay in sync):
+- remove_silence: cut pauses measured in the reference track's audio. Uses stored silence analyses and runs missing ones. Params: min_remove_seconds, padding_seconds, noise_db.
+- remove_words: cut words or phrases found in transcripts; default the hesitation fillers. Params: words, max_trailing_seconds, min_confidence. Needs transcribe_audio.
+- keep_segments: keep only the chosen transcript segments of the asset and cut the rest (select footage by what is said). Params: transcript_id, segment_ids, keep_padding_seconds.
+Each operation has timeline start/end, a reason, a confidence score, provenance (measured / heuristic / ai_interpretation) and its evidence. The plan records the project revision; it goes stale if the project changes.
+Planned strategies (not yet available): highlights, jump cuts, beat sync, reframe to vertical.`,
+      inputSchema: z.strictObject({ strategy: z.enum(["remove_silence", "remove_words", "keep_segments"]).default("remove_silence"), ...RemoveSilenceInput, ...RemoveWordsInput, ...KeepSegmentsInput }),
       annotations: EDIT
     },
-    async (args, ctx) => respond(() => createRemoveSilencePlan(args, ctx.mcpReq.signal))
+    async (args, ctx) =>
+      respond(() => {
+        if (args.strategy === "remove_words") return createRemoveWordsPlan(args);
+        if (args.strategy === "keep_segments") return createKeepSegmentsPlan(args);
+        return createRemoveSilencePlan(args, ctx.mcpReq.signal);
+      })
+  );
+
+  server.registerTool(
+    "remove_fillers",
+    {
+      title: "Remove filler words (plan)",
+      description: `Shortcut for create_edit_plan with strategy remove_words: propose cuts for "um", "uh" and similar hesitations (or the given words) found in transcripts. Returns a plan to review; nothing changes until apply_edit_plan. Needs transcribe_audio with keep_fillers true. Example: {project_id, words: ["um", "uh", "you know"]}.`,
+      inputSchema: z.strictObject({ project_id: ProjectId, reference_track_id: RemoveSilenceInput.reference_track_id, ...RemoveWordsInput }),
+      annotations: EDIT
+    },
+    async (args) => respond(() => createRemoveWordsPlan(args))
   );
 
   server.registerTool(

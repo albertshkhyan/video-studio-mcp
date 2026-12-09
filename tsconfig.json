@@ -1,11 +1,32 @@
 {
   "files": [],
   "references": [
-    { "path": "packages/project-schema" },
-    { "path": "packages/timeline" },
-    { "path": "packages/core" },
-    { "path": "packages/media-engine" },
-    { "path": "packages/edit-planner" },
-    { "path": "apps/mcp-server" }
+    {
+      "path": "packages/project-schema"
+    },
+    {
+      "path": "packages/timeline"
+    },
+    {
+      "path": "packages/subtitle-engine"
+    },
+    {
+      "path": "packages/core"
+    },
+    {
+      "path": "packages/media-engine"
+    },
+    {
+      "path": "packages/edit-planner"
+    },
+    {
+      "path": "integrations/whisper"
+    },
+    {
+      "path": "integrations/piper"
+    },
+    {
+      "path": "apps/mcp-server"
+    }
   ]
 }

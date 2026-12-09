@@ -52,7 +52,46 @@ export const ConfigFileSchema = z.strictObject({
     })
     .default({ maxHeight: 540 }),
   history: z.strictObject({ limit: z.number().int().min(1).max(1000).default(100) }).default({ limit: 100 }),
-  logLevel: z.enum(["error", "warn", "info", "debug"]).default("info")
+  logLevel: z.enum(["error", "warn", "info", "debug"]).default("info"),
+  /** Optional external engines. Core editing never needs them. */
+  engines: z
+    .strictObject({
+      whisper: z
+        .strictObject({
+          /** whisper.cpp command-line binary (whisper-cli). */
+          path: z.string().default("whisper-cli"),
+          /** ggml model file, e.g. ggml-base.en.bin or ggml-small.bin. Transcription is off without it. */
+          model: z.string().optional(),
+          /** Default spoken language: "auto" or a code such as "en". */
+          language: z.string().max(16).default("auto"),
+          threads: z.number().int().min(1).max(64).default(4),
+          timeoutMs: z.number().int().min(10_000).default(2 * 60 * 60_000)
+        })
+        .default({ path: "whisper-cli", language: "auto", threads: 4, timeoutMs: 2 * 60 * 60_000 }),
+      piper: z
+        .strictObject({
+          /** Piper text-to-speech binary. */
+          path: z.string().default("piper"),
+          /** Voice models (.onnx with its .onnx.json). Record each voice's licence here. */
+          voices: z
+            .array(
+              z.strictObject({
+                id: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/),
+                model: z.string(),
+                license: z.string().max(64).describe("SPDX id or LicenseRef-..."),
+                attribution: z.string().max(1000).optional(),
+                language: z.string().max(16).optional()
+              })
+            )
+            .default([]),
+          timeoutMs: z.number().int().min(10_000).default(30 * 60_000)
+        })
+        .default({ path: "piper", voices: [], timeoutMs: 30 * 60_000 })
+    })
+    .default({
+      whisper: { path: "whisper-cli", language: "auto", threads: 4, timeoutMs: 2 * 60 * 60_000 },
+      piper: { path: "piper", voices: [], timeoutMs: 30 * 60_000 }
+    })
 });
 export type ConfigFile = z.infer<typeof ConfigFileSchema>;
 
@@ -72,7 +111,10 @@ export const ENV_OVERRIDES = {
   VIDEO_STUDIO_FFMPEG: "FFmpeg executable",
   VIDEO_STUDIO_FFPROBE: "FFprobe executable",
   VIDEO_STUDIO_HWACCEL: '"auto" or "off"',
-  VIDEO_STUDIO_LOG_LEVEL: "error | warn | info | debug"
+  VIDEO_STUDIO_LOG_LEVEL: "error | warn | info | debug",
+  VIDEO_STUDIO_WHISPER: "whisper.cpp CLI binary",
+  VIDEO_STUDIO_WHISPER_MODEL: "whisper.cpp ggml model file",
+  VIDEO_STUDIO_PIPER: "Piper binary"
 } as const;
 
 function expandHome(p: string): string {
@@ -155,7 +197,19 @@ export function loadConfig(options: LoadConfigOptions = {}): StudioConfig {
   const hw = env.VIDEO_STUDIO_HWACCEL;
   const level = env.VIDEO_STUDIO_LOG_LEVEL;
 
+  const whisper = file.engines.whisper;
+  const piper = file.engines.piper;
+  const whisperModel = env.VIDEO_STUDIO_WHISPER_MODEL ? resolveFrom(cwd, env.VIDEO_STUDIO_WHISPER_MODEL) : whisper.model ? resolveFrom(baseDir, whisper.model) : undefined;
+  if (whisperModel && !existsSync(whisperModel)) warnings.push(`Whisper model not found: ${whisperModel}. Transcription is disabled.`);
+  const voices = piper.voices.map((v) => ({ ...v, model: resolveFrom(baseDir, v.model) }));
+  for (const v of voices) if (!existsSync(v.model)) warnings.push(`Piper voice "${v.id}" model not found: ${v.model}.`);
+  const binary = (p: string) => (p.includes("/") || p.includes("\\") ? resolveFrom(baseDir, p) : p);
+
   return {
+    engines: {
+      whisper: { ...whisper, path: env.VIDEO_STUDIO_WHISPER ?? binary(whisper.path), ...(whisperModel ? { model: whisperModel } : {}) },
+      piper: { ...piper, path: env.VIDEO_STUDIO_PIPER ?? binary(piper.path), voices }
+    },
     dataDir,
     allowedRoots: [...new Set(realRoots)],
     ffmpegPath: env.VIDEO_STUDIO_FFMPEG ?? file.ffmpegPath,
@@ -183,6 +237,10 @@ export function describeConfig(config: StudioConfig): Record<string, unknown> {
     preview: config.preview,
     history: config.history,
     logLevel: config.logLevel,
+    engines: {
+      whisper: { path: config.engines.whisper.path, model: config.engines.whisper.model ?? null, language: config.engines.whisper.language },
+      piper: { path: config.engines.piper.path, voices: config.engines.piper.voices.map((v) => ({ id: v.id, license: v.license, language: v.language })) }
+    },
     warnings: config.warnings
   };
 }

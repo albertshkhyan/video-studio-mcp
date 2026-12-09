@@ -1,5 +1,8 @@
 {
-  "allowedRoots": ["~/Movies", "./fixtures/generated"],
+  "allowedRoots": [
+    "~/Movies",
+    "./fixtures/generated"
+  ],
   "dataDir": "~/.video-studio",
   "ffmpegPath": "ffmpeg",
   "ffprobePath": "ffprobe",
@@ -14,7 +17,23 @@
     "ffmpegThreads": 0,
     "maxImportBytes": 536870912000
   },
-  "preview": { "maxHeight": 540 },
-  "history": { "limit": 100 },
-  "logLevel": "info"
+  "preview": {
+    "maxHeight": 540
+  },
+  "history": {
+    "limit": 100
+  },
+  "logLevel": "info",
+  "engines": {
+    "whisper": {
+      "path": "whisper-cli",
+      "model": "~/models/whisper/ggml-base.en.bin",
+      "language": "auto",
+      "threads": 4
+    },
+    "piper": {
+      "path": "piper",
+      "voices": []
+    }
+  }
 }
