@@ -107,6 +107,37 @@ function keyframeExpression(keyframes: readonly Keyframe[], base: number): strin
   return `if(lt(t,${fmt(pts[0]!.s)}),${fmt(pts[0]!.v)},${expr})`;
 }
 
+const f4 = (n: number) => +n.toFixed(6);
+
+/** lutrgb expression for out = (gain × (in + lift × (1 − in)))^(1/gamma), on 0..maxval. */
+function lggExpression(lift: number, gamma: number, gain: number): string {
+  if (Math.abs(lift) < 1e-6 && Math.abs(gamma - 1) < 1e-6 && Math.abs(gain - 1) < 1e-6) return "val";
+  const linear = `${f4(gain)}*(val/maxval*${f4(1 - lift)}+${f4(lift)})`;
+  const curved = Math.abs(gamma - 1) < 1e-6 ? `max(0\\,${linear})` : `pow(max(0\\,${linear})\\,${f4(1 / gamma)})`;
+  return `clip(${curved}*maxval\\,0\\,maxval)`;
+}
+
+export function liftGammaGainFilter(p: Record<string, number | string>): string | undefined {
+  const n = (k: string) => Number(p[k]);
+  const parts = (["r", "g", "b"] as const).map((c) => `${c}='${lggExpression(n("lift") + n(`lift_${c}`), n("gamma") * n(`gamma_${c}`), n("gain") * n(`gain_${c}`))}'`);
+  if (parts.every((x) => x.endsWith("='val'"))) return undefined;
+  return `lutrgb=${parts.join(":")}`;
+}
+
+function curvesFilter(p: Record<string, number | string>): string | undefined {
+  const parts: string[] = [];
+  if (p.preset && p.preset !== "none") parts.push(`preset=${String(p.preset)}`);
+  for (const ch of ["master", "red", "green", "blue"]) {
+    const v = String(p[ch] ?? "");
+    // Validated by normalizeCurve: digits, ".", "/" and single spaces only.
+    if (v) {
+      if (!/^[0-9./ ]+$/.test(v)) throw new StudioError("invalid_input", `Curve "${ch}" is malformed.`);
+      parts.push(`${ch}='${v}'`);
+    }
+  }
+  return parts.length ? `curves=${parts.join(":")}` : undefined;
+}
+
 function videoEffectFilters(effects: readonly EffectInstance[], clipSeconds: number, uid: string): { pre: string[]; alpha: string[] } {
   const pre: string[] = [];
   const alpha: string[] = [];
@@ -123,6 +154,34 @@ function videoEffectFilters(effects: readonly EffectInstance[], clipSeconds: num
         break;
       case "black_and_white":
         pre.push("hue=s=0");
+        break;
+      case "exposure":
+        pre.push(`exposure=exposure=${n("exposure")}:black=${n("black")}`);
+        break;
+      case "curves": {
+        const f = curvesFilter(p);
+        if (f) pre.push(f);
+        break;
+      }
+      case "color_balance": {
+        const keys: Array<[string, string]> = [];
+        for (const [zone, z] of [["shadows", "s"], ["midtones", "m"], ["highlights", "h"]] as const) {
+          for (const [c, k] of [["red", "r"], ["green", "g"], ["blue", "b"]] as const) {
+            if (n(`${zone}_${c}`) !== 0) keys.push([`${k}${z}`, String(n(`${zone}_${c}`))]);
+          }
+        }
+        if (keys.length) pre.push(`colorbalance=${keys.map(([k, v]) => `${k}=${v}`).join(":")}`);
+        break;
+      }
+      case "lift_gamma_gain": {
+        const f = liftGammaGainFilter(p);
+        if (f) pre.push(f);
+        break;
+      }
+      case "tonemap_sdr":
+        pre.push(
+          `zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=${String(p.algorithm)}:desat=${n("desaturate")},zscale=t=bt709:m=bt709:r=tv,format=yuv420p`
+        );
         break;
       case "blur":
         pre.push(`gblur=sigma=${n("sigma")}`);
@@ -195,6 +254,38 @@ function audioEffectFilters(effects: readonly EffectInstance[], clipSeconds: num
       case "compressor":
         out.push(`acompressor=threshold=${n("threshold")}dB:ratio=${n("ratio")}:makeup=${Math.max(1, 10 ** (n("makeup") / 20)).toFixed(4)}`);
         break;
+      case "equalizer":
+        if (n("low_gain") !== 0) out.push(`bass=g=${n("low_gain")}:f=${n("low_frequency")}`);
+        if (n("mid_gain") !== 0) out.push(`equalizer=f=${n("mid_frequency")}:t=q:w=${n("mid_q")}:g=${n("mid_gain")}`);
+        if (n("high_gain") !== 0) out.push(`treble=g=${n("high_gain")}:f=${n("high_frequency")}`);
+        break;
+      case "low_pass":
+        out.push(`lowpass=f=${n("frequency")}`);
+        break;
+      case "limiter":
+        out.push(`alimiter=limit=${f4(10 ** (n("ceiling") / 20))}:attack=5:release=${n("release")}:level=0`);
+        break;
+      case "voice_enhance": {
+        const k = n("strength");
+        if (k <= 0) break;
+        out.push(
+          "highpass=f=80",
+          `afftdn=nr=${f4(4 + 14 * k)}`,
+          `equalizer=f=250:t=q:w=1:g=${f4(-3 * k)}`,
+          `equalizer=f=3500:t=q:w=1.2:g=${f4(4 * k)}`,
+          `deesser=i=${f4(0.1 + 0.4 * k)}`,
+          `acompressor=threshold=${f4(-14 - 10 * k)}dB:ratio=${f4(1.5 + 2.5 * k)}:attack=10:release=150:makeup=${f4(10 ** ((2 + 4 * k) / 20))}`,
+          `alimiter=limit=${f4(10 ** (-1 / 20))}:attack=5:release=50:level=0`
+        );
+        break;
+      }
+      case "pitch_shift": {
+        const semis = n("semitones");
+        if (semis !== 0) out.push(`rubberband=pitch=${f4(2 ** (semis / 12))}:formant=${String((e.params as Record<string, string>).formants)}`);
+        break;
+      }
+      case "channels":
+        break; // applied before the layout is fitted, see sourceChannelFilter
       default:
         if (getEffectDefinition(e.type)?.category === "audio") {
           throw new StudioError("unsupported", `The FFmpeg renderer does not implement audio effect "${e.type}".`);
@@ -202,6 +293,29 @@ function audioEffectFilters(effects: readonly EffectInstance[], clipSeconds: num
     }
   }
   return out;
+}
+
+/** Channel routing on the clip's own channels, before it is fitted to the project layout. */
+function sourceChannelFilter(effects: readonly EffectInstance[], asset: Asset): string | undefined {
+  const e = effects.find((x) => x.enabled && x.type === "channels");
+  if (!e) return undefined;
+  const channels = asset.media.streams.find((s) => s.type === "audio")?.channels ?? 2;
+  const mode = String((e.params as Record<string, string>).mode);
+  if (channels < 2 && mode !== "left_only" && mode !== "mono_mix") {
+    throw new StudioError("unsupported", `"${asset.name}" has mono audio; channel mode "${mode}" needs two channels.`, "Remove the channels effect from this clip.");
+  }
+  switch (mode) {
+    case "left_only":
+      return "pan=mono|c0=c0";
+    case "right_only":
+      return "pan=mono|c0=c1";
+    case "mono_mix":
+      return "aformat=channel_layouts=mono";
+    case "swap":
+      return "pan=stereo|c0=c1|c1=c0";
+    default:
+      throw new StudioError("invalid_input", `Unknown channel mode "${mode}".`);
+  }
 }
 
 function transformFilters(clip: Clip, asset: Asset, width: number, height: number): string[] {
@@ -374,7 +488,8 @@ export function compileProject(project: VideoProject, options: CompileOptions, f
       const clipSeconds = clip.duration / TICKS_PER_SECOND;
       const visibleSeconds = (clip.duration + c.tailTicks) / TICKS_PER_SECOND;
       const speed = clip.speed.num / clip.speed.den;
-      const chain: string[] = ["asetpts=PTS-STARTPTS", ...atempoChain(speed)];
+      const routing = sourceChannelFilter(clip.effects, c.asset);
+      const chain: string[] = ["asetpts=PTS-STARTPTS", ...(routing ? [routing] : []), ...atempoChain(speed)];
       chain.push(`aresample=${sampleRate}`, `aformat=sample_fmts=fltp:sample_rates=${sampleRate}:channel_layouts=${layout}`);
       chain.push(`asetpts=N/SR/TB`, `atrim=end=${visibleSeconds.toFixed(6)}`);
       const gain = clip.volume * c.track.volume;

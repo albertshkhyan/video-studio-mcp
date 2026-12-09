@@ -21,6 +21,7 @@ import {
   splitClip,
   trimClip,
   undo,
+  updateEffect,
   type EditContext
 } from "./index.js";
 
@@ -232,6 +233,16 @@ describe("timeline operations", () => {
     expect(fx.params).toEqual({ brightness: 0, contrast: 1, saturation: 1.4, gamma: 1 });
     expect(() => edit(project, (p, t) => applyEffect(p, t.ctx, ids.a, "glitch", {}))).toThrow(/planned/);
     expect(() => edit(project, (p, t) => applyEffect(p, t.ctx, ids.a, "blur", { radius: 3 }))).toThrow(/no parameter/);
+
+    // update_effect merges parameters, re-validates them and can switch the effect off.
+    const withFx = edit(project, (p, t) => applyEffect(p, t.ctx, ids.a, "color_adjust", { saturation: 1.4 }));
+    const fxId = withFx.result.id;
+    const updated = edit(withFx.project, (p) => updateEffect(p, ids.a, fxId, { params: { contrast: 1.2 }, enabled: false })).result;
+    expect(updated.params).toEqual({ brightness: 0, contrast: 1.2, saturation: 1.4, gamma: 1 });
+    expect(updated.enabled).toBe(false);
+    expect(() => edit(withFx.project, (p) => updateEffect(p, ids.a, fxId, { params: { contrast: 9 } }))).toThrow(/contrast/);
+    expect(() => edit(withFx.project, (p) => updateEffect(p, ids.a, fxId, { params: { radius: 2 } }))).toThrow(/no parameter/);
+    expect(() => edit(withFx.project, (p) => updateEffect(p, ids.a, "fx_missing", { enabled: true }))).toThrow(/not found/);
 
     const kf = edit(project, (p) => addKeyframe(p, ids.a, { property: "volume", at: S, value: 0.5, interpolation: "linear" })).project;
     const split = edit(kf, (p, t) => splitClip(p, t.ctx, ids.a, 2 * S)).result;

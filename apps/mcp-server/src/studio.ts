@@ -3,7 +3,7 @@ import { JobManager, Logger, PathGuard, ProjectStore, type StudioConfig, ensureD
 import { Ffmpeg } from "@video-studio/media-engine";
 
 export const SERVER_NAME = "video-studio-mcp";
-export const SERVER_VERSION = "0.2.0";
+export const SERVER_VERSION = "0.3.0";
 
 /**
  * Long-lived services shared by every MCP connection in this process.

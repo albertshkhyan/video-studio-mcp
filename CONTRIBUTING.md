@@ -23,7 +23,7 @@ You need FFmpeg on `PATH`. If FFmpeg is missing, the integration tests skip them
 5. **Measured vs interpreted.** Analysis results carry their provenance. Do not label heuristics or model output as `measured`.
 6. **Subprocesses go through `runProcess` / `Ffmpeg`.** No shell, `file:` inputs with the protocol whitelist, a timeout on every call.
 7. **New dependencies** must be maintained, have a permissive or otherwise commercially usable licence, and be justified in the PR. Add them to [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). Optional engines (AI models, Whisper, Piper) must never become required.
-8. **Tests:** unit tests next to the code (`*.test.ts`). Anything that touches FFmpeg needs a case in `tests/` using generated fixtures. A new tool needs a step in `apps/mcp-server/scripts/smoke.mjs`.
+8. **Tests:** unit tests next to the code (`*.test.ts`). Anything that touches FFmpeg needs a case in `tests/` using generated fixtures. A new tool needs a step in one of the smoke scripts in `apps/mcp-server/scripts/` (`smoke.mjs`, `speech-smoke.mjs`, `audio-color-smoke.mjs`).
 
 ## Pull requests
 

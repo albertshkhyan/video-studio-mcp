@@ -1,14 +1,18 @@
 import * as z from "zod/v4";
 import { StudioError } from "@video-studio/core";
 import type { AnalysisKind, AnalysisResult } from "@video-studio/project-schema";
-import { requireAsset } from "@video-studio/timeline";
+import { timelineBeats } from "@video-studio/edit-planner";
+import { addMarker, requireAsset } from "@video-studio/timeline";
 import { WaitSeconds, jobView, respond, waitForJob } from "../util.js";
 import { analysisView } from "../views.js";
 import { AssetId } from "./media.js";
 import { ProjectId } from "./project.js";
 import { ANALYSIS_DEFAULTS, type AnalysisParams, EDIT, READ_ONLY, type ToolModule, requireOnline, runAnalysis } from "./shared.js";
 
-const ALL_KINDS = ["silence", "black_frames", "scenes", "frozen_frames", "loudness"] as const;
+const ALL_KINDS = ["silence", "black_frames", "scenes", "frozen_frames", "loudness", "beats"] as const;
+/** What analyze_video runs when no list is given: beats only make sense for music. */
+const DEFAULT_KINDS = ["silence", "black_frames", "scenes", "frozen_frames", "loudness"] as const;
+const MAX_BEAT_MARKERS = 500;
 
 export const analysisTools: ToolModule = (server, studio) => {
   const { store, jobs } = studio;
@@ -49,13 +53,13 @@ export const analysisTools: ToolModule = (server, studio) => {
     "analyze_video",
     {
       title: "Analyse video",
-      description: `Run several measured analyses on one asset in a background job: silence, black_frames, scenes (shot cuts), frozen_frames, loudness (EBU R128).
+      description: `Run several measured analyses on one asset in a background job: silence, black_frames, scenes (shot cuts), frozen_frames, loudness (EBU R128), and on request beats (music tempo and beat times).
 
 Results are deterministic FFmpeg measurements with timestamps in source seconds and confidence; they are stored with the project (get_analysis) and used by create_edit_plan. Waits up to wait_seconds; if still running, poll get_render_status with the job_id.
 Not available yet (planned, need optional local models): faces, objects, OCR, transcript, semantic search.`,
       inputSchema: z.strictObject({
         ...common,
-        analyses: z.array(z.enum(ALL_KINDS)).min(1).default([...ALL_KINDS]).describe("Which analyses to run")
+        analyses: z.array(z.enum(ALL_KINDS)).min(1).default([...DEFAULT_KINDS]).describe("Which analyses to run (default: all but beats)")
       }),
       annotations: EDIT
     },
@@ -123,6 +127,56 @@ Not available yet (planned, need optional local models): faces, objects, OCR, tr
     },
     async ({ project_id, asset_id, noise_db, min_duration, wait_seconds }, ctx) =>
       respond(() => submit(project_id, asset_id, ["frozen_frames"], { frozen_frames: { noise_db, min_duration } }, wait_seconds, ctx.mcpReq.signal))
+  );
+
+  server.registerTool(
+    "detect_beats",
+    {
+      title: "Detect beats",
+      description: `Estimate the tempo (BPM) and beat times of a music asset: spectral-flux onsets, autocorrelation tempo estimate and a dynamic-programming beat tracker. Each beat has a strength (0–1); the summary gives the BPM, a tempo confidence and alternative tempos (half/double time are common ambiguities).
+
+Results are measurements of the audio signal, but the beat grid is an estimate: check it on music with tempo changes or weak percussion. Use with synchronize_to_music to move cuts onto beats. add_markers puts timeline markers on every marker_every-th beat where the music is on the timeline.`,
+      inputSchema: z.strictObject({
+        ...common,
+        min_bpm: z.number().min(30).max(300).default(ANALYSIS_DEFAULTS.beats.min_bpm).describe("Slowest tempo considered"),
+        max_bpm: z.number().min(40).max(400).default(ANALYSIS_DEFAULTS.beats.max_bpm).describe("Fastest tempo considered"),
+        add_markers: z.boolean().default(false).describe("Add timeline markers at beats (undoable)"),
+        marker_every: z.number().int().min(1).max(64).default(4).describe("With add_markers: one marker per this many beats (4 = once per bar in 4/4)")
+      }),
+      annotations: EDIT
+    },
+    async ({ project_id, asset_id, min_bpm, max_bpm, add_markers, marker_every, wait_seconds }, ctx) =>
+      respond(async () => {
+        if (min_bpm >= max_bpm) throw new StudioError("invalid_input", "min_bpm must be below max_bpm.");
+        if (max_bpm / min_bpm < 2) throw new StudioError("invalid_input", "The tempo range must span at least a factor of 2 (e.g. 60–120).", "Widen min_bpm / max_bpm.");
+        const project = await store.load(project_id);
+        const asset = requireOnline(requireAsset(project, asset_id));
+        const job = jobs.submit(
+          "analysis",
+          `Detect beats in ${asset.name}`,
+          async (jctx) => {
+            const result = await runAnalysis(studio, project_id, asset_id, "beats", { min_bpm, max_bpm }, { signal: jctx.signal, onProgress: (f) => jctx.progress(f * 0.95, "Tracking beats") });
+            const out: Record<string, unknown> = { analyses: [analysisView(result, 50)] };
+            if (add_markers) {
+              const current = await store.load(project_id);
+              const points = timelineBeats(current, result, marker_every, 0);
+              if (points.length === 0) {
+                out.markers = { added: 0, note: "The asset is not on the timeline, so no beat falls on it. Add the music with add_clip and run again." };
+              } else {
+                const chosen = points.slice(0, MAX_BEAT_MARKERS);
+                await store.mutate(project_id, `Add ${chosen.length} beat markers`, (draft, tools) => {
+                  chosen.forEach((p, i) => addMarker(draft, tools.ctx, { at: p.at, label: `Beat ${i * marker_every + 1}`, color: "yellow", note: `Strength ${p.strength.toFixed(2)} (analysis ${result.id})` }));
+                });
+                out.markers = { added: chosen.length, ...(points.length > chosen.length ? { truncated: `Only the first ${MAX_BEAT_MARKERS} of ${points.length} were added.` } : {}) };
+              }
+            }
+            return out;
+          },
+          { projectId: project_id, params: { assetId: asset_id, kinds: ["beats"] } }
+        );
+        const record = await waitForJob(jobs, job.id, wait_seconds, ctx.mcpReq.signal);
+        return { data: jobView(record) };
+      })
   );
 
   server.registerTool(

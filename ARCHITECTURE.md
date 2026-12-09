@@ -56,9 +56,9 @@ All timeline values are integer **ticks**: 705,600,000 per second, also known as
 
 Automatic editing never changes the timeline directly.
 
-1. A strategy reads its evidence and produces an `EditPlan`. `remove_silence` uses **measured** silence analyses. `remove_words` and `keep_segments` use transcripts, so their operations are `ai_interpretation` or `heuristic`, and confidence includes the recogniser's own. Each operation records its timeline range, a reason, a confidence score, its provenance and the analysis or transcript segments it is based on.
+1. A strategy reads its evidence and produces an `EditPlan`. `remove_silence` uses **measured** silence analyses. `remove_words` and `keep_segments` use transcripts, so their operations are `ai_interpretation` or `heuristic`, and confidence includes the recogniser's own. `snap_to_beats` produces `move_cut` operations instead of removals: each moves one cut with a roll edit onto the nearest reachable beat, after checking on a copy that both clips have the source media for it. Each operation records its timeline range, a reason, a confidence score, its provenance and the analysis or transcript segments it is based on.
 2. `preview_edit_plan` can render the result from an in-memory copy.
-3. `apply_edit_plan` applies all or selected operations as **one** undoable edit, and only if the project is still at the plan's `basedOnRevision`.
+3. `apply_edit_plan` applies all or selected operations as **one** undoable edit, and only if the project is still at the plan's `basedOnRevision`. Cut moves are applied first, then removals from the end of the timeline backwards, so earlier ranges stay valid.
 
 ## Rendering
 
@@ -81,8 +81,35 @@ Analyses run as background jobs. Each one is a deterministic FFmpeg measurement:
 | Scene cuts | `scdet` |
 | Frozen frames | `freezedetect` |
 | Loudness | `ebur128` |
+| Beats | PCM decoded by FFmpeg; onsets and beat tracking in TypeScript |
 
 Results are stored per project with timestamps in source time, confidence scores and `provenance: "measured"`. Interpretations by AI models will be stored as `ai_interpretation` and never mixed with measurements.
+
+**Beats:**
+1. FFmpeg decodes the audio to 22.05 kHz mono float PCM on a pipe.
+2. A spectral-flux onset envelope is computed (1024-point FFT, 512 hop, frames centred on their time).
+3. A tempo estimate comes from the autocorrelation of the smoothed envelope, with a log-Gaussian preference around 120 BPM. Alternatives (often half or double time) are kept in the summary.
+4. A dynamic-programming beat tracker places the beats.
+5. Each beat is stored as a point segment whose confidence is its relative strength.
+
+**Audio QA** (`audio_quality_report`) decodes PCM once while `ebur128` runs on a side branch of the same FFmpeg process. It measures:
+- sample peaks, RMS and DC offset
+- clipping runs (3 or more samples at full scale)
+- the noise floor: the 10th percentile of non-silent 50 ms windows
+- silences
+- integrated, short-term and range loudness, and true peak
+
+It then turns the numbers into issues with severities and suggestions. For the timeline it first renders the mix to a temporary WAV. The thresholds are conventions, so the report says so.
+
+## Colour
+
+- **Measuring.** Frames are decoded to 256×144 RGB on a pipe. `colorStats` computes per-channel means, spreads and 0.5/99.5 % points, luma percentiles, crushed or clipped shares, saturation and the mean Cb/Cr lean.
+- **Measuring a clip.** The project is copied in memory with only that clip, filling the frame. Other tracks, letterboxing and opacity therefore do not skew the numbers.
+- **Correcting.** Auto correction and shot matching are per-channel linear maps (`out = a·in + b`), converted to `lift_gamma_gain` parameters (`gain = a + b`, `lift = b / gain`). They are written as one editable effect and then measured again.
+- **Rendering.** `lift_gamma_gain` compiles to an exact `lutrgb` expression per channel.
+- **Scopes** are FFmpeg's `histogram`, `waveform` (luma and parade) and `vectorscope` filters, tiled with the picture by `xstack`.
+- **Before/after.** `render_before_after` renders the timeline twice, the second time with the clip's colour effects disabled in a copy.
+- OpenColorIO: see [docs/color-management.md](docs/color-management.md).
 
 ## Speech, captions and narration
 

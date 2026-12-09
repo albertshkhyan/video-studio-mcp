@@ -300,7 +300,7 @@ export type VideoProject = z.infer<typeof VideoProjectSchema>;
 export const ProvenanceSchema = z.enum(["measured", "heuristic", "ai_interpretation"]);
 export type Provenance = z.infer<typeof ProvenanceSchema>;
 
-export const AnalysisKindSchema = z.enum(["silence", "black_frames", "scenes", "frozen_frames", "loudness"]);
+export const AnalysisKindSchema = z.enum(["silence", "black_frames", "scenes", "frozen_frames", "loudness", "beats"]);
 export type AnalysisKind = z.infer<typeof AnalysisKindSchema>;
 
 export const AnalysisSegmentSchema = z.object({
@@ -329,10 +329,15 @@ export type AnalysisResult = z.infer<typeof AnalysisResultSchema>;
 
 export const PlanOperationSchema = z.object({
   id: IdSchema,
-  kind: z.literal("remove_range"),
-  /** Timeline range to ripple-delete across every unlocked track. */
+  /**
+   * remove_range: ripple-delete [start, end) across every unlocked track.
+   * move_cut: roll the cut after `clipId` from `start` to `to`, on that clip's track only (nothing shifts).
+   */
+  kind: z.enum(["remove_range", "move_cut"]),
   start: TicksSchema,
   end: TicksSchema,
+  clipId: IdSchema.optional(),
+  to: TicksSchema.optional(),
   reason: z.string().max(500),
   confidence: z.number().min(0).max(1),
   provenance: ProvenanceSchema,
@@ -352,7 +357,7 @@ export const PlanOperationSchema = z.object({
 });
 export type PlanOperation = z.infer<typeof PlanOperationSchema>;
 
-export const EditPlanStrategySchema = z.enum(["remove_silence", "remove_words", "keep_segments"]);
+export const EditPlanStrategySchema = z.enum(["remove_silence", "remove_words", "keep_segments", "snap_to_beats"]);
 export type EditPlanStrategy = z.infer<typeof EditPlanStrategySchema>;
 
 export const EditPlanSchema = z.object({

@@ -17,6 +17,11 @@ export interface RunOptions {
   input?: string;
   /** Hint shown when the executable is not found. */
   missingHint?: string;
+  /**
+   * Receive stdout as raw bytes (e.g. PCM samples) instead of text. stdout is
+   * then not collected in the result and onStdoutLine is not called.
+   */
+  onStdoutData?: (chunk: Buffer) => void;
   /** Extra environment variables for the child (added to the minimal environment). */
   env?: Record<string, string>;
 }
@@ -94,6 +99,7 @@ export function runProcess(command: string, args: readonly string[], options: Ru
     let stderr = "";
     let settled = false;
     let killedFor: "timeout" | "cancelled" | undefined;
+    let sinkError: unknown;
     const outLines = lineSplitter(options.onStdoutLine);
     const errLines = lineSplitter(options.onStderrLine);
 
@@ -110,13 +116,25 @@ export function runProcess(command: string, args: readonly string[], options: Ru
       reject(new StudioError("process_failed", `Could not open pipes to ${command}.`));
       return;
     }
-    childOut.setEncoding("utf8");
     childErr.setEncoding("utf8");
-    childOut.on("data", (chunk: string) => {
-      outLines.push(chunk);
-      if (stdout.length + chunk.length <= maxStdout) stdout += chunk;
-      else stdoutTruncated = true;
-    });
+    if (options.onStdoutData) {
+      const sink = options.onStdoutData;
+      childOut.on("data", (chunk: Buffer) => {
+        try {
+          sink(chunk);
+        } catch (error) {
+          kill("cancelled");
+          sinkError = error;
+        }
+      });
+    } else {
+      childOut.setEncoding("utf8");
+      childOut.on("data", (chunk: string) => {
+        outLines.push(chunk);
+        if (stdout.length + chunk.length <= maxStdout) stdout += chunk;
+        else stdoutTruncated = true;
+      });
+    }
     childErr.on("data", (chunk: string) => {
       errLines.push(chunk);
       stderr += chunk;
@@ -161,6 +179,10 @@ export function runProcess(command: string, args: readonly string[], options: Ru
         const durationMs = Date.now() - started;
         if (killedFor === "timeout") {
           reject(new StudioError("timeout", `${command} did not finish within ${Math.round(options.timeoutMs / 1000)} s and was stopped.`, "Raise the matching limit in video-studio.config.json, or work on a shorter range."));
+          return;
+        }
+        if (sinkError) {
+          reject(sinkError);
           return;
         }
         if (killedFor === "cancelled") {

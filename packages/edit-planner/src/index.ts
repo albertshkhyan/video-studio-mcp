@@ -10,11 +10,12 @@ import {
   scaleTicks,
   snapToFrame
 } from "@video-studio/project-schema";
-import { type EditContext, type EditTools, clipEnd, defaultContext, projectDuration, rippleDelete, sourceOut } from "@video-studio/timeline";
+import { type EditContext, type EditTools, clipEnd, defaultContext, projectDuration, rippleDelete, rollEdit, sourceOut } from "@video-studio/timeline";
 import { PlanError } from "./errors.js";
 
 export { PlanError } from "./errors.js";
 export * from "./transcript.js";
+export * from "./beats.js";
 
 export interface RemoveSilenceParams {
   /** Track whose audio decides what is silent. Defaults to the first unlocked track with audible clips. */
@@ -162,7 +163,13 @@ export function applyPlanOperations(draft: VideoProject, tools: EditTools, plan:
     if (unknown.length) throw new PlanError(`Unknown operation id(s): ${unknown.join(", ")}.`, "Use ids from preview_edit_plan.");
   }
   let removed = 0;
-  for (const op of [...selected].sort((a, b) => b.start - a.start)) {
+  // Cut moves first: they shift nothing, so the remove ranges stay valid.
+  for (const op of selected) {
+    if (op.kind !== "move_cut") continue;
+    if (!op.clipId || op.to === undefined) throw new PlanError(`Operation ${op.id} is incomplete.`);
+    rollEdit(draft, op.clipId, op.to);
+  }
+  for (const op of [...selected].filter((o) => o.kind === "remove_range").sort((a, b) => b.start - a.start)) {
     removed += rippleDelete(draft, tools, { start: op.start, end: op.end }).removedTicks;
   }
   return { applied: selected.length, removedTicks: removed };

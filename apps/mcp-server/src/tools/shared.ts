@@ -4,6 +4,7 @@ import { StudioError, ensureDir } from "@video-studio/core";
 import {
   type AnalysisOutput,
   checkAssetStatus,
+  detectBeats,
   detectBlackFrames,
   detectFrozenFrames,
   detectScenes,
@@ -74,6 +75,8 @@ export interface AnalysisParams {
   threshold?: number;
   pixel_threshold?: number;
   picture_threshold?: number;
+  min_bpm?: number;
+  max_bpm?: number;
 }
 
 export const ANALYSIS_DEFAULTS = {
@@ -81,7 +84,8 @@ export const ANALYSIS_DEFAULTS = {
   black_frames: { min_duration: 0.2, pixel_threshold: 0.1, picture_threshold: 0.98 },
   frozen_frames: { noise_db: -60, min_duration: 1 },
   scenes: { threshold: 10 },
-  loudness: {}
+  loudness: {},
+  beats: { min_bpm: 50, max_bpm: 220 }
 } as const;
 
 /** Run one measured analysis on a project asset and store the result. */
@@ -122,6 +126,10 @@ export async function runAnalysis(
     case "scenes":
       if (!asset.media.hasVideo) throw new StudioError("unsupported", `"${asset.name}" has no video to analyse.`);
       output = await detectScenes(ffmpeg, asset, { threshold: params.threshold ?? ANALYSIS_DEFAULTS.scenes.threshold }, ctx);
+      break;
+    case "beats":
+      if (!asset.media.hasAudio) throw new StudioError("unsupported", `"${asset.name}" has no audio to analyse.`);
+      output = await detectBeats(ffmpeg, asset, { minBpm: params.min_bpm ?? ANALYSIS_DEFAULTS.beats.min_bpm, maxBpm: params.max_bpm ?? ANALYSIS_DEFAULTS.beats.max_bpm }, ctx);
       break;
     case "loudness":
       if (!asset.media.hasAudio) throw new StudioError("unsupported", `"${asset.name}" has no audio to analyse.`);

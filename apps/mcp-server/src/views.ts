@@ -189,7 +189,15 @@ export function planView(plan: EditPlan, currentRevision?: number): Record<strin
       reason: op.reason,
       confidence: op.confidence,
       provenance: op.provenance,
-      evidence: op.evidence.map((e) => ({ analysis_id: e.analysisId, asset_id: e.assetId, source_start: sec(e.sourceStart), source_end: sec(e.sourceEnd) }))
+      ...(op.kind === "move_cut" && op.to !== undefined ? { clip_id: op.clipId, cut_from: sec(op.to === op.start ? op.end : op.start), cut_to: sec(op.to) } : {}),
+      evidence: op.evidence.map((e) => ({
+        ...(e.analysisId ? { analysis_id: e.analysisId } : {}),
+        ...(e.transcriptId ? { transcript_id: e.transcriptId } : {}),
+        asset_id: e.assetId,
+        source_start: sec(e.sourceStart),
+        source_end: sec(e.sourceEnd),
+        ...(e.text ? { text: e.text } : {})
+      }))
     })),
     warnings: plan.warnings,
     ...(plan.appliedAt ? { applied_at: plan.appliedAt, applied_revision: plan.appliedRevision } : {}),

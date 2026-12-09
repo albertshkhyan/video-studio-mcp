@@ -4,6 +4,23 @@ import * as z from "zod/v4";
 import { StudioError } from "@video-studio/core";
 import { parseSubtitles } from "@video-studio/subtitle-engine";
 import { EFFECT_CATALOG, type Transform, type VideoProject, getEffectDefinition, rationalFromNumber } from "@video-studio/project-schema";
+
+/** Transfer characteristics (ffprobe color_transfer) of HDR video. */
+export const HDR_TRANSFERS = new Set(["smpte2084", "arib-std-b67"]);
+
+/** Refuse tone mapping on clips whose source is not tagged as HDR: the result would be wrong, not just different. */
+export function assertHdrSource(project: VideoProject, clipId: string): void {
+  const { clip } = requireClip(project, clipId);
+  const asset = project.assets.find((a) => a.id === clip.assetId);
+  const transfer = asset?.media.streams.find((s) => s.type === "video")?.colorTransfer;
+  if (!transfer || !HDR_TRANSFERS.has(transfer)) {
+    throw new StudioError(
+      "unsupported",
+      `tonemap_sdr is for HDR sources, but "${asset?.name ?? clip.assetId}" is tagged ${transfer ? `"${transfer}"` : "with no transfer characteristic"}.`,
+      "HDR video is tagged smpte2084 (PQ) or arib-std-b67 (HLG); check inspect_media. For SDR footage use exposure, curves or lift_gamma_gain."
+    );
+  }
+}
 import {
   type EditTools,
   addClip,
@@ -28,6 +45,7 @@ import {
   splitClip,
   trimClip,
   updateClip,
+  updateEffect,
   updateTrack
 } from "@video-studio/timeline";
 import type { Studio } from "../studio.js";
@@ -438,7 +456,7 @@ Example: first 10 s of an interview at the start of V1 -> {track_id, asset_id, s
     "add_transition",
     {
       title: "Add transition",
-      description: 'Add a transition into a clip from the clip that ends exactly where it starts on the same track: "cross_dissolve" (video and audio crossfade) or "dip_to_black" (video only). Type "none" removes the transition. The dissolve uses source handles; it fails with a hint if there is not enough extra media.',
+      description: 'Add a transition into a clip from the clip that ends exactly where it starts on the same track: "cross_dissolve" (video dissolve; on an audio track it is an audio crossfade) or "dip_to_black" (video only). Type "none" removes the transition. The dissolve uses source handles; it fails with a hint if there is not enough extra media.',
       inputSchema: z.strictObject({
         project_id: ProjectId,
         clip_id: ClipId.describe("The incoming (right-hand) clip"),
@@ -491,8 +509,49 @@ Call list_capabilities for ranges, defaults and whether this FFmpeg build suppor
           const missing = def.requirements.ffmpegFilters.filter((f) => !caps.filters.has(f));
           if (missing.length) throw new StudioError("dependency_missing", `This FFmpeg build lacks filter(s) ${missing.join(", ")} needed by "${effect}".`, "Install an FFmpeg build with those filters, or choose another effect.");
         }
-        const out = await change(project_id, `Apply ${effect}`, expected_revision, (draft, tools) => applyEffect(draft, tools.ctx, clip_id, effect, resolved));
+        const out = await change(project_id, `Apply ${effect}`, expected_revision, (draft, tools) => {
+          if (effect === "tonemap_sdr") assertHdrSource(draft, clip_id);
+          if (effect === "channels" && resolved.mode !== "mono_mix") {
+            const { clip } = requireClip(draft, clip_id);
+            const asset = draft.assets.find((a) => a.id === clip.assetId);
+            const channels = asset?.media.streams.find((s) => s.type === "audio")?.channels ?? 0;
+            if (channels < 2) throw new StudioError("unsupported", `"${asset?.name ?? clip.assetId}" has ${channels === 1 ? "mono" : "no"} audio, so there is no left/right to pick or swap.`, 'Mono sources need no channel fix; use mode "mono_mix" only for stereo sources.');
+          }
+          return applyEffect(draft, tools.ctx, clip_id, effect, resolved);
+        });
         return { data: { ...clipResult(out.project, clip_id, out.warnings), effect_id: out.result.id } };
+      })
+  );
+
+  server.registerTool(
+    "update_effect",
+    {
+      title: "Update effect",
+      description:
+        "Change some parameters of an effect already on a clip, or switch it off/on (enabled) without losing its settings. Parameters not given keep their values; the result is validated like apply_effect. Effect ids are listed by get_timeline. Example: {clip_id, effect_id, params: {gain: 1.1}}.",
+      inputSchema: z.strictObject({
+        project_id: ProjectId,
+        clip_id: ClipId,
+        effect_id: z.string().min(1).max(64),
+        params: z.record(z.string().max(64), z.union([z.number(), z.string().max(4096), z.boolean()])).optional().describe("Parameters to change"),
+        enabled: z.boolean().optional().describe("false keeps the effect but skips it when rendering"),
+        expected_revision: ExpectedRevision
+      }),
+      annotations: EDIT
+    },
+    async ({ project_id, clip_id, effect_id, params, enabled, expected_revision }) =>
+      respond(async () => {
+        if (params === undefined && enabled === undefined) throw new StudioError("invalid_input", "Nothing to change.", "Give params, enabled, or both.");
+        const project = await store.load(project_id);
+        const existing = requireClip(project, clip_id).clip.effects.find((e) => e.id === effect_id);
+        const resolved = { ...(params ?? {}) };
+        for (const spec of getEffectDefinition(existing?.type ?? "")?.params ?? []) {
+          if (spec.type === "path" && resolved[spec.name] !== undefined) resolved[spec.name] = await guard.readableFile(resolved[spec.name], `Effect parameter "${spec.name}"`);
+        }
+        const out = await change(project_id, enabled === false ? "Disable effect" : "Update effect", expected_revision, (draft) =>
+          updateEffect(draft, clip_id, effect_id, { ...(params ? { params: resolved } : {}), ...(enabled !== undefined ? { enabled } : {}) })
+        );
+        return { data: { ...clipResult(out.project, clip_id, out.warnings), effect: { effect_id: out.result.id, type: out.result.type, enabled: out.result.enabled, params: out.result.params } } };
       })
   );
 

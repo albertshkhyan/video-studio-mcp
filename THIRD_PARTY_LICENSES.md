@@ -26,6 +26,9 @@ video-studio-mcp is licensed under Apache-2.0. This file lists what it depends o
 |---|---|---|
 | FFmpeg / FFprobe | LGPL-2.1+; GPL-2.0+ or GPL-3.0+ when built with `--enable-gpl` / `--enable-version3` | Started as a separate process. Nothing is linked or distributed. |
 | libass (inside FFmpeg builds such as `ffmpeg-full`) | ISC | Used by FFmpeg's `ass` filter for burned-in captions. Optional. |
+| Rubber Band Library (inside FFmpeg builds such as `ffmpeg-full`) | GPL-2.0-or-later, or a commercial licence from Breakfast Quay | Used by FFmpeg's `rubberband` filter for the `pitch_shift` effect. Optional. It only runs inside the FFmpeg process; this project neither links nor distributes it. If you distribute an FFmpeg built with it, that binary is under the GPL unless you hold a commercial Rubber Band licence. |
+| zimg (inside FFmpeg builds such as `ffmpeg-full`) | WTFPL | Used by FFmpeg's `zscale` filter for HDR-to-SDR tone mapping. Optional. |
+| OpenColorIO | BSD-3-Clause | Evaluated, not used yet (see [docs/color-management.md](docs/color-management.md)). |
 | whisper.cpp (`whisper-cli`) | MIT | Optional transcription. Started as a separate process. |
 | Piper (`piper`, from [OHF-Voice/piper1-gpl](https://github.com/OHF-Voice/piper1-gpl)) | GPL-3.0 | Optional narration. Started as a separate process, never linked or bundled. The archived original, rhasspy/piper, was MIT; the same command-line contract works with both. |
 

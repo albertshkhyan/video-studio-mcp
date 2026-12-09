@@ -26,9 +26,10 @@ const PLANNED = [
   { feature: "Subtitle translation, speaker diarization", engine: "optional adapters", status: "planned" },
   { feature: "Narration sync to scenes, script import from files", engine: "Piper + edit planner", status: "planned" },
   { feature: "Face / object detection, OCR, semantic search, summaries", engine: "optional local models", status: "planned" },
-  { feature: "Blurry-frame detection, beat detection", engine: "FFmpeg / OpenCV", status: "planned" },
-  { feature: "Highlights, jump cuts, music sync, reframing to vertical", engine: "edit planner strategies", status: "planned" },
-  { feature: "Color scopes, color matching, OpenColorIO", engine: "FFmpeg / OCIO", status: "planned" },
+  { feature: "Blurry-frame detection", engine: "FFmpeg / OpenCV", status: "planned" },
+  { feature: "Highlights, jump cuts, reframing to vertical", engine: "edit planner strategies", status: "planned" },
+  { feature: "OpenColorIO colour management (ACES, camera log transforms)", engine: "OCIO (evaluated; no FFmpeg filter in common builds; see docs/color-management.md)", status: "planned" },
+  { feature: "Mixing to a target loudness per track, audio-only normalisation tool", engine: "FFmpeg loudnorm", status: "planned" },
   { feature: "Proxies, GIF and image-sequence export, OpenTimelineIO", engine: "FFmpeg / OTIO", status: "planned" },
   { feature: "Visual studio (React dashboard)", engine: "apps/studio", status: "planned" }
 ];
@@ -91,12 +92,18 @@ export const systemTools: ToolModule = (server, studio) => {
               { kind: "black_frames", tool: "detect_black_frames", provenance: "measured" },
               { kind: "scenes", tool: "detect_scenes", provenance: "measured" },
               { kind: "frozen_frames", tool: "detect_frozen_frames", provenance: "measured" },
-              { kind: "loudness", tool: "analyze_audio", provenance: "measured" }
+              { kind: "loudness", tool: "analyze_audio", provenance: "measured" },
+              { kind: "beats", tool: "detect_beats", provenance: "measured", note: "Tempo and beat grid are estimates from the signal; check on music with tempo changes." }
+            ],
+            reports: [
+              { tool: "audio_quality_report", measures: "clipping, true peak, loudness, noise floor, DC offset, channel balance, silence, level consistency", provenance: "measured; issue thresholds heuristic" },
+              { tool: "analyze_colors", measures: "exposure, contrast, black/white points, saturation, colour cast", provenance: "measured; issue rules heuristic" }
             ],
             edit_plan_strategies: [
               { strategy: "remove_silence", needs: "silence analysis (run automatically)" },
               { strategy: "remove_words", needs: "transcribe_audio" },
-              { strategy: "keep_segments", needs: "transcribe_audio" }
+              { strategy: "keep_segments", needs: "transcribe_audio" },
+              { strategy: "snap_to_beats", needs: "music on the timeline (detect_beats runs automatically)" }
             ]
           };
         }
