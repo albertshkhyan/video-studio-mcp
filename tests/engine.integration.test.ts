@@ -1,0 +1,137 @@
+/**
+ * End-to-end engine test against real FFmpeg and generated fixtures.
+ * Skipped automatically when ffmpeg is not installed.
+ */
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, realpathSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { beforeAll, describe, expect, it } from "vitest";
+import { ProjectStore, loadConfig } from "@video-studio/core";
+import { applyPlanOperations, planRemoveSilence } from "@video-studio/edit-planner";
+import {
+  Ffmpeg,
+  buildAsset,
+  contactSheet,
+  detectBlackFrames,
+  detectScenes,
+  detectSilence,
+  getPreset,
+  measureLoudness,
+  renderFrame,
+  renderProject,
+  waveform
+} from "@video-studio/media-engine";
+import { type AnalysisResult, TICKS_PER_SECOND } from "@video-studio/project-schema";
+import { addClip, addTransition, applyEffect, createTrack, projectDuration, randomId } from "@video-studio/timeline";
+
+const S = TICKS_PER_SECOND;
+const hasFfmpeg = spawnSync("ffmpeg", ["-version"]).status === 0;
+const root = path.resolve(import.meta.dirname, "..");
+const fixtures = path.join(root, "fixtures", "generated");
+
+describe.skipIf(!hasFfmpeg)("media engine (real FFmpeg)", () => {
+  let ffmpeg: Ffmpeg;
+  let store: ProjectStore;
+  let work: string;
+
+  beforeAll(() => {
+    if (!existsSync(path.join(fixtures, "talk.mp4"))) {
+      expect(spawnSync("node", [path.join(root, "scripts", "generate-fixtures.mjs")]).status).toBe(0);
+    }
+    work = realpathSync(mkdtempSync(path.join(tmpdir(), "vs-int-")));
+    const config = loadConfig({ env: { VIDEO_STUDIO_ROOTS: `${fixtures}${path.delimiter}${work}`, VIDEO_STUDIO_DATA_DIR: path.join(work, "data") }, cwd: root });
+    ffmpeg = new Ffmpeg(config);
+    store = new ProjectStore(path.join(config.dataDir, "projects"), 50);
+  });
+
+  it("detects capabilities", async () => {
+    const caps = await ffmpeg.capabilities();
+    expect(caps.filters.has("silencedetect")).toBe(true);
+    expect(caps.encoders.size).toBeGreaterThan(5);
+  });
+
+  it("probes, analyzes, edits, renders and validates", async () => {
+    const now = new Date().toISOString();
+    const talk = await buildAsset(ffmpeg, path.join(fixtures, "talk.mp4"), { id: randomId("asset"), now, maxBytes: 1e12 });
+    const broll = await buildAsset(ffmpeg, path.join(fixtures, "broll.mp4"), { id: randomId("asset"), now, maxBytes: 1e12 });
+    const logo = await buildAsset(ffmpeg, path.join(fixtures, "logo.png"), { id: randomId("asset"), now, maxBytes: 1e12 });
+    const music = await buildAsset(ffmpeg, path.join(fixtures, "music.wav"), { id: randomId("asset"), now, maxBytes: 1e12 });
+    expect(talk.kind).toBe("video");
+    expect(talk.media.durationTicks / S).toBeCloseTo(8, 1);
+    expect(logo.kind).toBe("image");
+    expect(music.kind).toBe("audio");
+    expect(broll.media.streams.find((s) => s.type === "video")?.frameRate).toEqual({ num: 25, den: 1 });
+
+    // Measured analysis
+    const silence = await detectSilence(ffmpeg, talk, { noiseDb: -35, minDurationSeconds: 0.5 });
+    expect(silence.segments.map((s) => [Math.round((s.start / S) * 10) / 10, Math.round((s.end / S) * 10) / 10])).toEqual([
+      [2, 4],
+      [6, 7.5]
+    ]);
+    const black = await detectBlackFrames(ffmpeg, talk, { minDurationSeconds: 0.2, pixelThreshold: 0.1, pictureThreshold: 0.98 });
+    expect(black.segments).toHaveLength(1);
+    expect(black.segments[0]!.start / S).toBeCloseTo(3, 1);
+    const scenes = await detectScenes(ffmpeg, broll, { threshold: 10 });
+    expect(scenes.segments.some((c) => Math.abs(c.start / S - 3) < 0.1)).toBe(true);
+    const loud = await measureLoudness(ffmpeg, talk);
+    expect(typeof loud.summary.integratedLufs).toBe("number");
+
+    // Build a project through the store
+    const project = await store.create({ name: "Integration", settings: { width: 1280, height: 720, frameRate: { num: 30, den: 1 } } });
+    const built = await store.mutate(project.id, "build", (p, tools) => {
+      p.assets.push(talk, broll, logo, music);
+      const v1 = createTrack(p, tools.ctx, { kind: "video" });
+      const v2 = createTrack(p, tools.ctx, { kind: "video" });
+      const a1 = createTrack(p, tools.ctx, { kind: "audio", name: "Music" });
+      addClip(p, tools, { trackId: v1.id, assetId: talk.id, start: 0, duration: 5 * S });
+      const second = addClip(p, tools, { trackId: v1.id, assetId: talk.id, start: 5 * S, sourceIn: 5 * S, duration: 3 * S });
+      addTransition(p, second.id, "cross_dissolve", S / 2);
+      const pip = addClip(p, tools, { trackId: v2.id, assetId: broll.id, start: 1 * S, duration: 3 * S, transform: { scale: 0.35, offsetX: 380, offsetY: -200 }, audioEnabled: false });
+      applyEffect(p, tools.ctx, pip.id, "fade_in", { duration: 0.3 });
+      applyEffect(p, tools.ctx, pip.id, "color_adjust", { saturation: 1.5 });
+      const card = addClip(p, tools, { trackId: v2.id, assetId: logo.id, start: 5 * S, duration: 2 * S, transform: { scale: 0.3, offsetY: 250 } });
+      applyEffect(p, tools.ctx, card.id, "fade_out", { duration: 0.5 });
+      addClip(p, tools, { trackId: a1.id, assetId: music.id, start: 0, duration: 8 * S, volume: 0.2 });
+    });
+    expect(built.warnings).toEqual([]);
+    expect(projectDuration(built.project)).toBe(8 * S);
+
+    // Full render with validation
+    const out = path.join(work, "cut.mp4");
+    const preset = getPreset("youtube_1080p")!;
+    const result = await renderProject(ffmpeg, { project: built.project, output: out, settings: { ...preset.settings, loudness: undefined } as typeof preset.settings });
+    expect(result.validation.ok, JSON.stringify(result.validation.checks)).toBe(true);
+    expect(result.durationSeconds).toBeCloseTo(8, 2);
+    expect(statSync(out).size).toBeGreaterThan(10_000);
+
+    // A segment render (preview) uses a window of the timeline
+    const seg = path.join(work, "seg.mp4");
+    const segResult = await renderProject(ffmpeg, { project: built.project, output: seg, settings: preset.settings, range: { start: 4 * S, end: 6 * S }, previewHeight: 360 });
+    expect(segResult.validation.ok, JSON.stringify(segResult.validation.checks)).toBe(true);
+    expect(segResult.validation.summary.video?.height).toBe(360);
+
+    // Still frame
+    const frame = await renderFrame(ffmpeg, built.project, 2 * S, path.join(work, "frame.png"));
+    expect(statSync(frame.output).size).toBeGreaterThan(1000);
+
+    // Remove-silence plan, applied as one undoable edit
+    const analysis: AnalysisResult = { id: randomId("analysis"), projectId: project.id, assetId: talk.id, provenance: "measured", createdAt: now, ...silence };
+    await store.saveAnalysis(analysis);
+    const plan = planRemoveSilence(built.project, await store.listAnalyses(project.id), { minRemoveSeconds: 0.4, paddingSeconds: 0.15 });
+    expect(plan.operations).toHaveLength(2);
+    expect(plan.warnings.join(" ")).toMatch(/Music/);
+    const applied = await store.mutate(project.id, "apply plan", (draft, tools) => applyPlanOperations(draft, tools, plan));
+    expect(projectDuration(applied.project) / S).toBeCloseTo(8 - plan.estimate.removedTicks / S, 3);
+    const tight = await renderProject(ffmpeg, { project: applied.project, output: path.join(work, "tight.mp4"), settings: preset.settings });
+    expect(tight.validation.ok, JSON.stringify(tight.validation.checks)).toBe(true);
+
+    const undone = await store.undo(project.id);
+    expect(projectDuration(undone!.project)).toBe(8 * S);
+
+    // Asset helpers
+    const sheet = await contactSheet(ffmpeg, talk, path.join(work, "sheet.jpg"), { columns: 3, rows: 2, tileHeight: 120 });
+    expect(sheet.times).toHaveLength(6);
+    expect(statSync(await waveform(ffmpeg, talk, path.join(work, "wave.png"), { width: 800, height: 120 })).size).toBeGreaterThan(500);
+  });
+});

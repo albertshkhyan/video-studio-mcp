@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "video-studio": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["${workspaceFolder}/apps/mcp-server/dist/index.js"],
+      "env": {
+        "VIDEO_STUDIO_CONFIG": "${workspaceFolder}/video-studio.config.json"
+      }
+    }
+  }
+}

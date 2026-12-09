@@ -1,0 +1,31 @@
+{
+  "name": "video-studio-mcp",
+  "version": "0.1.0",
+  "description": "Local-first MCP server for AI-driven video editing, analysis and rendering with FFmpeg.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "video-studio-mcp": "dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "files": ["dist"],
+  "engines": {
+    "node": ">=20.3"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.5.0",
+    "@video-studio/core": "0.1.0",
+    "@video-studio/edit-planner": "0.1.0",
+    "@video-studio/media-engine": "0.1.0",
+    "@video-studio/project-schema": "0.1.0",
+    "@video-studio/timeline": "0.1.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.5.0"
+  }
+}

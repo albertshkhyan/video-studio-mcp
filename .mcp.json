@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "video-studio": {
+      "command": "node",
+      "args": ["${CLAUDE_PROJECT_DIR:-.}/apps/mcp-server/dist/index.js"],
+      "env": {
+        "VIDEO_STUDIO_CONFIG": "${CLAUDE_PROJECT_DIR:-.}/video-studio.config.json"
+      }
+    }
+  }
+}

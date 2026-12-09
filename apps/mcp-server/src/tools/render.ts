@@ -1,0 +1,327 @@
+import path from "node:path";
+import { writeFile } from "node:fs/promises";
+import * as z from "zod/v4";
+import { StudioError } from "@video-studio/core";
+import {
+  CONTAINER_RULES,
+  EXPORT_PRESETS,
+  type ExportSettings,
+  type RenderResult,
+  checkSettings,
+  getPreset,
+  renderFrame,
+  renderProject,
+  toSrt,
+  toVtt,
+  validateExport
+} from "@video-studio/media-engine";
+import { type VideoProject, parseRational } from "@video-studio/project-schema";
+import { projectDuration } from "@video-studio/timeline";
+import type { Studio } from "../studio.js";
+import { Seconds, WaitSeconds, jobView, respond, sec, ticks, waitForJob } from "../util.js";
+import { ProjectId } from "./project.js";
+import { EDIT, READ_ONLY, type ToolModule, outputPath, preflightAssets } from "./shared.js";
+
+/** Fast, small settings for previews; the hardware encoder is used when present. */
+export const PREVIEW_SETTINGS: ExportSettings = { container: "mp4", videoCodec: "h264", audioCodec: "aac", quality: 28, audioBitrateKbps: 128, hardware: "auto" };
+
+export function renderSummary(result: RenderResult): Record<string, unknown> {
+  const failed = result.validation.checks.filter((c) => c.status !== "pass");
+  return {
+    output: result.output,
+    size_bytes: result.sizeBytes,
+    duration_seconds: Math.round(result.durationSeconds * 1000) / 1000,
+    elapsed_seconds: Math.round(result.elapsedMs / 100) / 10,
+    encoder: result.encoder,
+    validation: {
+      ok: result.validation.ok,
+      scope: "Technical ffprobe checks only; visual quality was not judged. Inspect frames with render_frame for that.",
+      checks_passed: result.validation.checks.length - failed.length,
+      problems: failed,
+      summary: result.validation.summary
+    },
+    ...(result.warnings.length ? { warnings: result.warnings } : {})
+  };
+}
+
+/** Submit a render job for an already-loaded (immutable) project. */
+export function submitRender(
+  studio: Studio,
+  project: VideoProject,
+  request: { output: string; settings: ExportSettings; range?: { start: number; end: number }; previewHeight?: number; label: string }
+) {
+  return studio.jobs.submit(
+    "render",
+    request.label,
+    async (ctx) => {
+      const result = await renderProject(studio.ffmpeg, {
+        project,
+        output: request.output,
+        settings: request.settings,
+        ...(request.range ? { range: request.range } : {}),
+        ...(request.previewHeight ? { previewHeight: request.previewHeight } : {}),
+        signal: ctx.signal,
+        onProgress: (fraction, message) => ctx.progress(fraction, message)
+      });
+      return renderSummary(result);
+    },
+    { projectId: project.id, params: { revision: project.revision, output: request.output } }
+  );
+}
+
+const SettingsOverride = z
+  .strictObject({
+    container: z.enum(["mp4", "mov", "mkv", "webm", "wav", "mp3"]).optional(),
+    video_codec: z.enum(["h264", "hevc", "prores", "vp9", "av1"]).optional(),
+    audio_codec: z.enum(["aac", "opus", "pcm_s16le", "mp3"]).optional(),
+    width: z.number().int().min(16).max(8192).optional().describe("Output width (even); the picture is scaled to fit and padded"),
+    height: z.number().int().min(16).max(8192).optional().describe("Output height (even)"),
+    quality: z.number().int().min(0).max(51).optional().describe("Constant quality, lower is better (x264/x265 CRF scale, 18 ≈ visually lossless)"),
+    video_bitrate_kbps: z.number().int().min(100).max(500_000).optional().describe("Bitrate cap in kbit/s"),
+    audio_bitrate_kbps: z.number().int().min(32).max(512).optional(),
+    loudness: z
+      .union([z.literal("off"), z.strictObject({ integrated_lufs: z.number().min(-40).max(-5), true_peak_db: z.number().min(-9).max(0), lra: z.number().min(1).max(30).default(11) })])
+      .optional()
+      .describe('Loudness normalisation target, or "off" to keep levels'),
+    hardware: z.enum(["auto", "off"]).optional().describe('"auto" uses VideoToolbox/hardware when present with CPU fallback')
+  })
+  .describe("Overrides on top of the preset");
+
+export const renderTools: ToolModule = (server, studio) => {
+  const { store, jobs, ffmpeg, guard, config } = studio;
+
+  server.registerTool(
+    "render_video",
+    {
+      title: "Render video",
+      description: `Export the timeline (or a range) to a file with an export preset, in a background job. Every export is checked with ffprobe (codec, size, frame rate, duration, audio) and the report is part of the result.
+
+Presets: ${EXPORT_PRESETS.map((p) => `${p.id} (${p.description})`).join("; ")}.
+The output goes to output_path (inside the allowed folders; .ext must match the container) or to the project's renders folder. Existing files are only replaced with overwrite: true; source media is never overwritten.
+Returns when done or after wait_seconds; then poll get_render_status.`,
+      inputSchema: z.strictObject({
+        project_id: ProjectId,
+        preset: z.enum(EXPORT_PRESETS.map((p) => p.id) as [string, ...string[]]).default("youtube_1080p"),
+        settings: SettingsOverride.optional(),
+        output_path: z.string().max(4096).optional().describe("Absolute output path"),
+        overwrite: z.boolean().default(false),
+        start: Seconds("Range start").optional(),
+        end: Seconds("Range end").optional(),
+        wait_seconds: WaitSeconds
+      }),
+      annotations: EDIT
+    },
+    async (args, ctx) =>
+      respond(async () => {
+        const project = await preflightAssets(studio, args.project_id);
+        const duration = projectDuration(project);
+        if (duration === 0) throw new StudioError("invalid_input", "The timeline is empty.", "Add clips with add_clip first.");
+        const preset = getPreset(args.preset)!;
+        const o = args.settings ?? {};
+        const settings: ExportSettings = { ...preset.settings };
+        if (o.container) {
+          settings.container = o.container;
+          const rules = CONTAINER_RULES[o.container];
+          if (!o.video_codec && settings.videoCodec && !rules.video.includes(settings.videoCodec)) {
+            if (rules.video[0]) settings.videoCodec = rules.video[0];
+            else delete settings.videoCodec;
+          }
+          if (!o.audio_codec && !rules.audio.includes(settings.audioCodec)) settings.audioCodec = rules.audio[0]!;
+        }
+        if (o.video_codec) settings.videoCodec = o.video_codec;
+        if (o.audio_codec) settings.audioCodec = o.audio_codec;
+        if (o.quality !== undefined) settings.quality = o.quality;
+        if (o.video_bitrate_kbps !== undefined) settings.videoBitrateKbps = o.video_bitrate_kbps;
+        if (o.audio_bitrate_kbps !== undefined) settings.audioBitrateKbps = o.audio_bitrate_kbps;
+        if (o.hardware) settings.hardware = o.hardware;
+        if (config.hardwareAcceleration === "off") settings.hardware = "off";
+        if (o.loudness === "off") delete settings.loudness;
+        else if (o.loudness) settings.loudness = { integratedLufs: o.loudness.integrated_lufs, truePeakDb: o.loudness.true_peak_db, lra: o.loudness.lra };
+        if ((o.width === undefined) !== (o.height === undefined)) throw new StudioError("invalid_input", "Give both width and height, or neither.");
+        if (o.width !== undefined && o.height !== undefined) {
+          if (o.width % 2 || o.height % 2) throw new StudioError("invalid_input", "Output width and height must be even.");
+          settings.width = o.width;
+          settings.height = o.height;
+        }
+        checkSettings(settings);
+
+        let range: { start: number; end: number } | undefined;
+        if (args.start !== undefined || args.end !== undefined) {
+          range = { start: ticks(args.start ?? 0), end: args.end !== undefined ? ticks(args.end) : duration };
+          if (range.end <= range.start) throw new StudioError("invalid_input", "end must be after start.");
+          if (range.start >= duration) throw new StudioError("out_of_bounds", `start is past the end of the timeline (${sec(duration)} s).`);
+        }
+
+        const warnings: string[] = [];
+        const outW = settings.width ?? project.settings.width;
+        const outH = settings.height ?? project.settings.height;
+        if (Math.abs(outW / outH - preset.canvas.width / preset.canvas.height) > 0.01 && CONTAINER_RULES[settings.container].video.length > 0) {
+          warnings.push(
+            `Preset ${preset.id} is designed for a ${preset.canvas.aspect} canvas (${preset.canvas.width}x${preset.canvas.height}) but this output is ${outW}x${outH}. Reframe the project (create a project with that canvas) or pass settings.width/height; the picture is never stretched.`
+          );
+        }
+        const ext = CONTAINER_RULES[settings.container].extension;
+        const output = await outputPath(studio, project, { requested: args.output_path, overwrite: args.overwrite, kind: "renders", baseName: `${project.name}-r${project.revision}-${preset.id}`, extension: ext });
+        const job = submitRender(studio, project, { output, settings, ...(range ? { range } : {}), label: `Render ${project.name} (${preset.id}) -> ${path.basename(output)}` });
+        const record = await waitForJob(jobs, job.id, args.wait_seconds, ctx.mcpReq.signal);
+        return { data: { ...jobView(record), output, preset: preset.id, revision: project.revision, ...(warnings.length ? { warnings } : {}) } };
+      })
+  );
+
+  server.registerTool(
+    "render_segment",
+    {
+      title: "Render preview segment",
+      description: "Quick low-resolution preview MP4 of a timeline range (default 360p) to check an edit without a full export. Runs as a job like render_video.",
+      inputSchema: z.strictObject({
+        project_id: ProjectId,
+        start: Seconds("Range start"),
+        end: Seconds("Range end"),
+        height: z.number().int().min(144).max(1080).default(360).describe("Preview height in pixels"),
+        wait_seconds: WaitSeconds
+      }),
+      annotations: EDIT
+    },
+    async ({ project_id, start, end, height, wait_seconds }, ctx) =>
+      respond(async () => {
+        if (end <= start) throw new StudioError("invalid_input", "end must be after start.");
+        if (end - start > 600) throw new StudioError("invalid_input", "Preview segments are limited to 10 minutes.", "Use render_video for longer ranges.");
+        const project = await preflightAssets(studio, project_id);
+        const output = await outputPath(studio, project, { kind: "renders", baseName: `${project.name}-preview-${start}-${end}`, extension: "mp4" });
+        const settings = config.hardwareAcceleration === "off" ? { ...PREVIEW_SETTINGS, hardware: "off" as const } : PREVIEW_SETTINGS;
+        const job = submitRender(studio, project, { output, settings, range: { start: ticks(start), end: ticks(end) }, previewHeight: height, label: `Preview ${start}-${end}s of ${project.name}` });
+        const record = await waitForJob(jobs, job.id, wait_seconds, ctx.mcpReq.signal);
+        return { data: { ...jobView(record), output } };
+      })
+  );
+
+  server.registerTool(
+    "render_frame",
+    {
+      title: "Render frame",
+      description: "Render the edited timeline at one moment (all tracks, transforms, effects, transitions) to an image, returned inline by default. Use it to actually look at the edit; never assume how a frame looks.",
+      inputSchema: z.strictObject({
+        project_id: ProjectId,
+        at: Seconds("Timeline time"),
+        height: z.number().int().min(64).max(4320).optional().describe("Image height; default is the configured preview height"),
+        format: z.enum(["jpg", "png"]).default("jpg"),
+        include_image: z.boolean().default(true)
+      }),
+      annotations: EDIT
+    },
+    async ({ project_id, at, height, format, include_image }, ctx) =>
+      respond(async () => {
+        const project = await preflightAssets(studio, project_id);
+        const t = ticks(at);
+        const duration = projectDuration(project);
+        if (t >= duration && duration > 0) throw new StudioError("out_of_bounds", `${at} s is past the end of the timeline (${sec(duration)} s).`);
+        const file = await outputPath(studio, project, { kind: "frames", baseName: `${project.name}-${Math.round(at * 1000)}ms`, extension: format });
+        const frame = await renderFrame(ffmpeg, project, t, file, height ?? config.preview.maxHeight, ctx.mcpReq.signal);
+        return { data: { project_id, at, revision: project.revision, path: frame.output, width: frame.width, height: frame.height }, ...(include_image ? { images: [{ path: frame.output }] } : {}) };
+      })
+  );
+
+  server.registerTool(
+    "get_render_status",
+    {
+      title: "Job status",
+      description: "Status, progress and result of a background job (renders and analyses). Without job_id, lists recent jobs, optionally for one project.",
+      inputSchema: z.strictObject({
+        job_id: z.string().min(1).max(64).optional(),
+        project_id: ProjectId.optional(),
+        wait_seconds: z.number().min(0).max(55).default(0).describe("Wait up to this long for the job to finish")
+      }),
+      annotations: READ_ONLY
+    },
+    async ({ job_id, project_id, wait_seconds }, ctx) =>
+      respond(async () => {
+        if (job_id) return { data: jobView(await waitForJob(jobs, job_id, wait_seconds, ctx.mcpReq.signal)) };
+        const list = jobs.list({ ...(project_id ? { projectId: project_id } : {}), limit: 20 });
+        return { data: { count: list.length, jobs: list.map((j) => ({ job_id: j.id, kind: j.kind, label: j.label, status: j.status, progress: j.progress, created_at: j.createdAt })) } };
+      })
+  );
+
+  server.registerTool(
+    "cancel_render",
+    {
+      title: "Cancel job",
+      description: "Cancel a queued or running job (render or analysis). The partial output file is removed.",
+      inputSchema: z.strictObject({ job_id: z.string().min(1).max(64) }),
+      annotations: EDIT
+    },
+    async ({ job_id }) =>
+      respond(async () => {
+        jobs.cancel(job_id);
+        const record = await waitForJob(jobs, job_id, 10);
+        return { data: jobView(record) };
+      })
+  );
+
+  server.registerTool(
+    "validate_export",
+    {
+      title: "Validate export",
+      description: "Check any media file with ffprobe against expectations (duration, resolution, frame rate, codec, audio). Deterministic technical checks only; it does not judge picture quality.",
+      inputSchema: z.strictObject({
+        path: z.string().min(1).max(4096).describe("Absolute path of the file"),
+        duration: z.number().positive().optional().describe("Expected duration in seconds"),
+        width: z.number().int().positive().optional(),
+        height: z.number().int().positive().optional(),
+        frame_rate: z.string().max(32).optional().describe('Expected frame rate, e.g. "30" or "30000/1001"'),
+        video_codec: z.string().max(32).optional().describe("h264, hevc, prores, vp9 or av1"),
+        audio_sample_rate: z.number().int().optional(),
+        audio_channels: z.number().int().min(1).max(8).optional()
+      }),
+      annotations: READ_ONLY
+    },
+    async (args) =>
+      respond(async () => {
+        const real = await guard.readableFile(args.path, "File");
+        const frameRate = args.frame_rate ? parseRational(args.frame_rate) : undefined;
+        if (args.frame_rate && !frameRate) throw new StudioError("invalid_input", `Frame rate "${args.frame_rate}" is not valid.`);
+        const report = await validateExport(ffmpeg, real, {
+          ...(args.duration !== undefined ? { durationTicks: ticks(args.duration) } : {}),
+          ...(args.width ? { width: args.width } : {}),
+          ...(args.height ? { height: args.height } : {}),
+          ...(frameRate ? { frameRate } : {}),
+          ...(args.video_codec ? { videoCodec: args.video_codec } : {}),
+          ...(args.audio_sample_rate && args.audio_channels ? { audio: { sampleRate: args.audio_sample_rate, channels: args.audio_channels } } : {})
+        });
+        return { data: { ...report, scope_note: "Technical checks only; visual quality was not judged." } };
+      })
+  );
+
+  server.registerTool(
+    "export_timeline",
+    {
+      title: "Export timeline",
+      description: "Write the edit as data: json (the full canonical project), srt or vtt (cues of a subtitle track). OpenTimelineIO export is planned.",
+      inputSchema: z.strictObject({
+        project_id: ProjectId,
+        format: z.enum(["json", "srt", "vtt"]),
+        track_id: z.string().max(64).optional().describe("Subtitle track for srt/vtt (default: the first subtitle track)"),
+        output_path: z.string().max(4096).optional().describe("Absolute output path; default is the project's exports folder"),
+        overwrite: z.boolean().default(false)
+      }),
+      annotations: EDIT
+    },
+    async ({ project_id, format, track_id, output_path, overwrite }) =>
+      respond(async () => {
+        const project = await store.load(project_id);
+        let body: string;
+        let detail: Record<string, unknown> = {};
+        if (format === "json") {
+          body = JSON.stringify(project, null, 2);
+        } else {
+          const track = track_id ? project.tracks.find((t) => t.id === track_id) : project.tracks.find((t) => t.kind === "subtitle");
+          if (!track || track.kind !== "subtitle") throw new StudioError("not_found", track_id ? `Track ${track_id} is not a subtitle track.` : "The project has no subtitle track.", "Create one with create_track and fill it with update_subtitles.");
+          if (track.cues.length === 0) throw new StudioError("invalid_input", `Subtitle track "${track.name}" has no cues.`);
+          body = format === "srt" ? toSrt(track.cues) : toVtt(track.cues);
+          detail = { track_id: track.id, cues: track.cues.length };
+        }
+        const file = await outputPath(studio, project, { requested: output_path, overwrite, kind: "exports", baseName: `${project.name}-r${project.revision}`, extension: format });
+        await writeFile(file, body, "utf8");
+        return { data: { project_id, format, path: file, bytes: Buffer.byteLength(body), revision: project.revision, ...detail } };
+      })
+  );
+};

@@ -1,0 +1,30 @@
+{
+  "name": "video-studio-mcp-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Local-first, open-source MCP server that lets AI agents edit, analyze and render video with FFmpeg.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=20.3"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "clean": "tsc -b --clean",
+    "typecheck": "tsc -b",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "smoke": "npm run build && node apps/mcp-server/scripts/smoke.mjs",
+    "fixtures": "node scripts/generate-fixtures.mjs",
+    "start": "node apps/mcp-server/dist/index.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

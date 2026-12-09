@@ -1,0 +1,168 @@
+import path from "node:path";
+import type { McpServer } from "@modelcontextprotocol/server";
+import { StudioError, ensureDir } from "@video-studio/core";
+import {
+  type AnalysisOutput,
+  checkAssetStatus,
+  detectBlackFrames,
+  detectFrozenFrames,
+  detectScenes,
+  detectSilence,
+  measureLoudness
+} from "@video-studio/media-engine";
+import type { AnalysisKind, AnalysisResult, Asset, VideoProject } from "@video-studio/project-schema";
+import { randomId, requireAsset } from "@video-studio/timeline";
+import type { Studio } from "../studio.js";
+import { protectedPaths, slug, stamp } from "../util.js";
+
+export type ToolModule = (server: McpServer, studio: Studio) => void;
+
+export const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
+/** Changes the project (undoable) or writes new files; never deletes. */
+export const EDIT = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } as const;
+export const DESTRUCTIVE = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false } as const;
+
+/**
+ * Re-check every asset's file. Status changes are saved (as an undoable edit)
+ * only when something actually changed.
+ */
+export async function refreshAssetStatus(studio: Studio, projectId: string): Promise<{ project: VideoProject; changed: Array<{ asset_id: string; name: string; status: Asset["status"] }> }> {
+  const project = await studio.store.load(projectId);
+  const changed: Array<{ asset_id: string; name: string; status: Asset["status"] }> = [];
+  const statuses = new Map<string, Asset["status"]>();
+  for (const asset of project.assets) {
+    const status = await checkAssetStatus(asset);
+    statuses.set(asset.id, status);
+    if (status !== asset.status) changed.push({ asset_id: asset.id, name: asset.name, status });
+  }
+  if (changed.length === 0) return { project, changed };
+  const outcome = await studio.store.mutate(projectId, "Refresh asset status", (draft) => {
+    for (const asset of draft.assets) asset.status = statuses.get(asset.id) ?? asset.status;
+  });
+  return { project: outcome.project, changed };
+}
+
+/** Fail early, with a relink hint, if an asset is not usable. */
+export function requireOnline(asset: Asset): Asset {
+  if (asset.status !== "online") {
+    throw new StudioError("conflict", `Asset "${asset.name}" (${asset.id}) is ${asset.status}.`, "Relink it with relink_asset, then retry.");
+  }
+  return asset;
+}
+
+/** Check, on disk, every asset a render would read. */
+export async function preflightAssets(studio: Studio, projectId: string): Promise<VideoProject> {
+  const { project } = await refreshAssetStatus(studio, projectId);
+  const used = new Set(project.tracks.flatMap((t) => t.clips.filter((c) => c.enabled).map((c) => c.assetId)));
+  const bad = project.assets.filter((a) => used.has(a.id) && a.status !== "online");
+  if (bad.length) {
+    throw new StudioError(
+      "conflict",
+      `The timeline uses ${bad.length} asset(s) that are missing or changed: ${bad.map((a) => `${a.name} (${a.status})`).join(", ")}.`,
+      "Relink them with relink_asset, or disable/remove their clips."
+    );
+  }
+  return project;
+}
+
+// ---------------------------------------------------------------------------
+// Analysis
+
+export interface AnalysisParams {
+  noise_db?: number;
+  min_duration?: number;
+  threshold?: number;
+  pixel_threshold?: number;
+  picture_threshold?: number;
+}
+
+export const ANALYSIS_DEFAULTS = {
+  silence: { noise_db: -35, min_duration: 0.5 },
+  black_frames: { min_duration: 0.2, pixel_threshold: 0.1, picture_threshold: 0.98 },
+  frozen_frames: { noise_db: -60, min_duration: 1 },
+  scenes: { threshold: 10 },
+  loudness: {}
+} as const;
+
+/** Run one measured analysis on a project asset and store the result. */
+export async function runAnalysis(
+  studio: Studio,
+  projectId: string,
+  assetId: string,
+  kind: AnalysisKind,
+  params: AnalysisParams,
+  ctx: { signal?: AbortSignal; onProgress?: (fraction: number) => void } = {}
+): Promise<AnalysisResult> {
+  const project = await studio.store.load(projectId);
+  const asset = requireOnline(requireAsset(project, assetId));
+  const { ffmpeg } = studio;
+  let output: AnalysisOutput;
+  switch (kind) {
+    case "silence":
+      if (!asset.media.hasAudio) throw new StudioError("unsupported", `"${asset.name}" has no audio to analyse.`);
+      output = await detectSilence(ffmpeg, asset, { noiseDb: params.noise_db ?? ANALYSIS_DEFAULTS.silence.noise_db, minDurationSeconds: params.min_duration ?? ANALYSIS_DEFAULTS.silence.min_duration }, ctx);
+      break;
+    case "black_frames":
+      if (!asset.media.hasVideo) throw new StudioError("unsupported", `"${asset.name}" has no video to analyse.`);
+      output = await detectBlackFrames(
+        ffmpeg,
+        asset,
+        {
+          minDurationSeconds: params.min_duration ?? ANALYSIS_DEFAULTS.black_frames.min_duration,
+          pixelThreshold: params.pixel_threshold ?? ANALYSIS_DEFAULTS.black_frames.pixel_threshold,
+          pictureThreshold: params.picture_threshold ?? ANALYSIS_DEFAULTS.black_frames.picture_threshold
+        },
+        ctx
+      );
+      break;
+    case "frozen_frames":
+      if (!asset.media.hasVideo) throw new StudioError("unsupported", `"${asset.name}" has no video to analyse.`);
+      output = await detectFrozenFrames(ffmpeg, asset, { noiseDb: params.noise_db ?? ANALYSIS_DEFAULTS.frozen_frames.noise_db, minDurationSeconds: params.min_duration ?? ANALYSIS_DEFAULTS.frozen_frames.min_duration }, ctx);
+      break;
+    case "scenes":
+      if (!asset.media.hasVideo) throw new StudioError("unsupported", `"${asset.name}" has no video to analyse.`);
+      output = await detectScenes(ffmpeg, asset, { threshold: params.threshold ?? ANALYSIS_DEFAULTS.scenes.threshold }, ctx);
+      break;
+    case "loudness":
+      if (!asset.media.hasAudio) throw new StudioError("unsupported", `"${asset.name}" has no audio to analyse.`);
+      output = await measureLoudness(ffmpeg, asset, ctx);
+      break;
+  }
+  const result: AnalysisResult = {
+    id: randomId("analysis"),
+    projectId,
+    assetId,
+    provenance: "measured",
+    createdAt: new Date().toISOString(),
+    ...output
+  };
+  await studio.store.saveAnalysis(result);
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// Output files
+
+type ArtifactKind = Parameters<Studio["store"]["artifactDir"]>[1];
+
+/**
+ * Where a generated file goes: the caller's path (checked against the
+ * allowed roots, never over source media) or a fresh file in the project's
+ * artifact folder.
+ */
+export async function outputPath(
+  studio: Studio,
+  project: VideoProject,
+  options: { requested?: string | undefined; overwrite?: boolean; kind: ArtifactKind; baseName: string; extension: string }
+): Promise<string> {
+  if (options.requested) {
+    const target = await studio.guard.writableFile(options.requested, { overwrite: options.overwrite ?? false, protectedPaths: protectedPaths(project), createParent: true });
+    const ext = path.extname(target).slice(1).toLowerCase();
+    if (ext !== options.extension) {
+      throw new StudioError("invalid_input", `Output must end in .${options.extension} for this format, got "${path.basename(target)}".`);
+    }
+    return target;
+  }
+  const dir = await ensureDir(studio.store.artifactDir(project.id, options.kind));
+  return path.join(dir, `${slug(options.baseName)}-${stamp()}-${randomId("f", 6).slice(2)}.${options.extension}`);
+}

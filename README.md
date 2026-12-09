@@ -1,0 +1,134 @@
+# video-studio-mcp
+
+A local-first [Model Context Protocol](https://modelcontextprotocol.io) server that lets AI agents (Claude Code, Cursor, Codex and other MCP clients) edit, analyse and export video with FFmpeg.
+
+The agent works on a saved, editable project, not on files. It imports media, builds a multi-track timeline, trims and arranges clips, adds effects and transitions, and runs measured analyses (silence, scene cuts, black or frozen frames, loudness). Automatic edits are proposed as plans that a person can review before they are applied. The agent can also look at rendered frames, and every export is checked with ffprobe.
+
+- **Non-destructive:** source media is never modified or overwritten. Every edit is undoable.
+- **Local and free:** no accounts, no paid APIs, no network access. FFmpeg does the work.
+- **Frame-accurate:** time is stored as integer ticks (705,600,000 per second), so NTSC rates such as 29.97 stay exact.
+- **Honest capabilities:** effects that are not implemented are refused, never approximated. `list_capabilities` reports what this machine supports.
+
+> **Status: MVP (0.1).** The core editing, analysis, planning and export pipeline works end to end. Transcription, narration, styled captions, AI vision and the visual studio are on the [roadmap](ROADMAP.md).
+
+## Requirements
+
+- Node.js 20.3 or later
+- FFmpeg and FFprobe on `PATH`, or set their paths in the config (macOS: `brew install ffmpeg`)
+
+## Install and build
+
+```bash
+git clone <this repo> video-studio-mcp
+cd video-studio-mcp
+npm install
+npm run build
+cp video-studio.config.example.json video-studio.config.json   # then edit allowedRoots
+```
+
+Check that everything works (this generates small test clips with FFmpeg, then drives a full edit through a real MCP client):
+
+```bash
+npm test             # unit + engine integration tests
+npm run fixtures     # generate test media into fixtures/generated
+npm run smoke        # build, start the server over stdio, run 53 tool calls
+```
+
+## Connect an MCP client
+
+**Claude Code** and **Cursor** pick up the server from this repository automatically, through [.mcp.json](.mcp.json) and [.cursor/mcp.json](.cursor/mcp.json). Both point at `video-studio.config.json` in the project root.
+
+**Other clients** run `node /absolute/path/to/apps/mcp-server/dist/index.js` over stdio. Pass the config with `VIDEO_STUDIO_CONFIG`, or pass allowed folders with `VIDEO_STUDIO_ROOTS`:
+
+```json
+{
+  "mcpServers": {
+    "video-studio": {
+      "command": "node",
+      "args": ["/absolute/path/to/video-studio-mcp/apps/mcp-server/dist/index.js"],
+      "env": { "VIDEO_STUDIO_ROOTS": "/Users/me/Movies:/Users/me/Projects/footage" }
+    }
+  }
+}
+```
+
+## Configuration
+
+The server only reads and writes inside the folders you allow. Settings come from `video-studio.config.json`. The server looks for it in three places and uses the first it finds:
+
+1. the path in `$VIDEO_STUDIO_CONFIG`
+2. `./video-studio.config.json` (in the server's working folder)
+3. `~/.config/video-studio/config.json`
+
+Environment variables override individual settings.
+
+| Setting | Env override | Default | Meaning |
+|---|---|---|---|
+| `allowedRoots` | `VIDEO_STUDIO_ROOTS` (`:`-separated; `;` on Windows) | current folder | Folders media may be read from and exports written to |
+| `dataDir` | `VIDEO_STUDIO_DATA_DIR` | `~/.video-studio` | Projects, history, analyses, plans, renders |
+| `ffmpegPath` / `ffprobePath` | `VIDEO_STUDIO_FFMPEG` / `VIDEO_STUDIO_FFPROBE` | `ffmpeg` / `ffprobe` | Executables |
+| `hardwareAcceleration` | `VIDEO_STUDIO_HWACCEL` | `auto` | `auto` uses VideoToolbox when present, with CPU fallback; `off` forces CPU |
+| `limits.*` | | see example | Timeouts, concurrent jobs, import size limit, FFmpeg threads |
+| `preview.maxHeight` | | `540` | Height of preview frames |
+| `history.limit` | | `100` | Undo steps kept per project |
+| `logLevel` | `VIDEO_STUDIO_LOG_LEVEL` | `info` | Logs go to stderr as JSON lines |
+
+Relative paths in the config file are resolved from the config file's folder, and `~` means your home folder.
+
+## What an agent can do
+
+| Area | Tools |
+|---|---|
+| Projects | `create_project` `list_projects` `open_project` `inspect_project` `get_project_status` `save_project` (snapshot) `restore_snapshot` `duplicate_project` `delete_project` `undo` `redo` |
+| Media | `import_media` `inspect_media` `list_assets` `relink_asset` `remove_asset` `generate_thumbnails` `extract_frames` `generate_contact_sheet` `generate_waveform` `extract_audio` |
+| Timeline | `get_timeline` `create_track` `update_track` `remove_track` `add_clip` `update_clip` `remove_clip` `split_clip` `trim_clip` (trim, ripple, roll, slip, slide) `move_clip` `ripple_delete` `set_clip_speed` `add_keyframe` `add_transition` `apply_effect` `remove_effect` `add_marker` `remove_marker` `update_subtitles` |
+| Analysis | `analyze_video` `detect_silence` `detect_scenes` `detect_black_frames` `detect_frozen_frames` `analyze_audio` `get_analysis` |
+| Automatic editing | `create_edit_plan` `remove_silence` `preview_edit_plan` `apply_edit_plan` `reject_edit_plan` `list_edit_plans` |
+| Rendering | `render_frame` `render_segment` `render_video` `get_render_status` `cancel_render` `validate_export` `export_timeline` (JSON, SRT, VTT) |
+| System | `list_capabilities` `check_dependencies` `get_system_resources` `get_license_report` `get_diagnostics` |
+
+The server also offers:
+
+- **Resources:** projects, timelines, analysis results, edit plans, the effect catalog and the export presets, under `video-studio://…`.
+- **Prompts:** `tighten_talking_head`, `rough_cut`, `export_for_platform` and `quality_check`.
+
+**Effects:** fade in/out, colour adjust, colour temperature, black and white, blur, sharpen, vignette, film grain, chromatic aberration, chroma key, denoise, stabilise, 3D LUT, audio fades, audio denoise, high-pass, compressor.
+
+**Transitions:** cross dissolve and dip to black.
+
+**Export presets:** YouTube 1080p and 4K, Shorts, Reels, TikTok, LinkedIn, product demo, cinematic trailer, educational, portfolio, ProRes master, WebM VP9, WAV, MP3.
+
+### Example session
+
+> "Import ~/Movies/interview.mov, cut the pauses longer than half a second, and export it for YouTube."
+
+The agent runs these tools in order:
+
+1. `create_project`
+2. `import_media`
+3. `create_track`
+4. `add_clip`
+5. `remove_silence`, which returns a plan: 23 cuts, 1 min 42 s removed, each cut with a reason and a confidence score.
+6. The agent shows you the plan and waits for your approval.
+7. `apply_edit_plan`
+8. `render_frame` around a few cuts, so the agent can check them visually.
+9. `render_video` with the `youtube_1080p` preset. The result includes the ffprobe validation report.
+
+## Repository layout
+
+```
+apps/mcp-server        MCP server (tools, resources, prompts)
+packages/project-schema  Versioned project format (Zod), time maths, effect catalog
+packages/timeline        Editing operations, undo/redo (pure functions, no I/O)
+packages/core            Config, path guard, safe subprocesses, jobs, project store
+packages/media-engine    FFmpeg: probe, filter-graph compiler, render, analysis, validation
+packages/edit-planner    Edit plans (remove silence)
+scripts/                 Fixture generator
+tests/                   Engine integration tests against real FFmpeg
+```
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the design, [SECURITY.md](SECURITY.md) for the threat model, and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for licensing.
+
+## License
+
+Apache-2.0. FFmpeg is not bundled; it runs as a separate program under its own licence (see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)).

@@ -1,0 +1,28 @@
+# Security
+
+video-studio-mcp runs on your machine. It acts on instructions from an AI agent and on media files that may come from anywhere. The design assumes that both the agent's arguments and the content of media files can be hostile.
+
+## What the server protects
+
+| Risk | Mitigation |
+|---|---|
+| Reading or writing outside your folders | Every path goes through `PathGuard`. Paths must be absolute and contain no null bytes or URLs. They are resolved through symlinks with `realpath` and must land inside `allowedRoots` or the server's own data folder. New output folders are checked through their nearest existing parent. Writing through a symlink is refused. |
+| Overwriting source media | Outputs can never be a project's source file. Existing files are replaced only with `overwrite: true`. Renders are written to a `.partial` file first and renamed when complete. |
+| Shell injection | No shell is ever used. Subprocesses are started with `spawn(..., { shell: false })` and an argument array. Filter-graph values are generated from validated numbers. File paths that end up inside filter strings (LUTs) are checked against a strict character set. |
+| FFmpeg reaching the network or other protocols | Every input is opened as `file:<path>` with `-protocol_whitelist file,pipe`, and every output as `file:<path>`. Playlists and concat files cannot pull in remote URLs. |
+| Runaway processes | Every FFmpeg/FFprobe call has a timeout (configurable per kind) and output-size caps. Cancellation sends SIGTERM, then SIGKILL. Renders and analyses run with per-kind concurrency limits. |
+| Malicious or corrupt media | Files are probed before use. Probe output is validated with a schema, and container tags are length-capped and marked untrusted. A file that fails to import does not affect the rest of the batch or the project. |
+| Prompt injection through media | Subtitle text, transcripts, file names and metadata are handled as data. Tool descriptions and server instructions tell agents that text from media is never an instruction. Subtitle output is sanitised for its format. |
+| Destructive operations | Deleting a project requires `confirm: true`. Every timeline change is undoable. Automatic edits are proposed as plans and applied only on request. |
+| Secrets in logs | Logs go to stderr only. Fields whose names look like secrets (token, key, password, cookie, authorization) are redacted. Child processes get a minimal environment. |
+| Network exposure | The server speaks MCP over stdio only. It opens no ports and makes no network requests. |
+
+## What it does not protect against
+
+- **A compromised FFmpeg build.** The server trusts the binary at `ffmpegPath`.
+- **Bugs in FFmpeg's decoders.** Malformed media can still exploit them. Keep FFmpeg up to date. For untrusted media, run the server under a restricted user or in a container.
+- **The agent's legitimate permissions.** An agent may read and render anything inside `allowedRoots`, so keep those folders narrow.
+
+## Reporting a vulnerability
+
+Please report security problems privately through the repository's security advisory feature ("Report a vulnerability") instead of a public issue. Include steps to reproduce. We aim to acknowledge reports within a week.

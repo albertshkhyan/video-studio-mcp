@@ -1,0 +1,245 @@
+import { statfs } from "node:fs/promises";
+import os from "node:os";
+import * as z from "zod/v4";
+import { type StudioError, describeConfig, toStudioError } from "@video-studio/core";
+import { CONTAINER_RULES, EXPORT_PRESETS, type FfmpegCapabilities } from "@video-studio/media-engine";
+import { EFFECT_CATALOG, PROJECT_SCHEMA_VERSION } from "@video-studio/project-schema";
+import type { Studio } from "../studio.js";
+import { SERVER_NAME, SERVER_VERSION } from "../studio.js";
+import { respond } from "../util.js";
+import { READ_ONLY, type ToolModule } from "./shared.js";
+
+/** Filters the core features rely on, grouped by feature. */
+const CORE_FILTERS: Record<string, string[]> = {
+  compositing: ["overlay", "scale", "pad", "fps", "trim", "setpts", "format", "color", "crop", "transpose", "hflip", "vflip"],
+  audio_mixing: ["amix", "atrim", "asetpts", "adelay", "aresample", "aformat", "atempo", "volume", "afade", "apad"],
+  transitions: ["fade"],
+  loudness: ["loudnorm", "ebur128"],
+  analysis: ["silencedetect", "blackdetect", "scdet", "freezedetect"],
+  thumbnails: ["tile", "showwavespic"]
+};
+
+/** Features from the roadmap that are not implemented, stated plainly. */
+const PLANNED = [
+  { feature: "Transcription and generated subtitles", engine: "whisper.cpp (MIT)", status: "planned" },
+  { feature: "Narration / text-to-speech", engine: "Piper (check each voice model licence)", status: "planned" },
+  { feature: "Burned-in and styled captions (ASS)", engine: "FFmpeg with libass", status: "planned" },
+  { feature: "Face / object detection, OCR, semantic search, summaries", engine: "optional local models", status: "planned" },
+  { feature: "Blurry-frame detection, beat detection", engine: "FFmpeg / OpenCV", status: "planned" },
+  { feature: "Highlights, jump cuts, music sync, reframing to vertical", engine: "edit planner strategies", status: "planned" },
+  { feature: "Color scopes, color matching, OpenColorIO", engine: "FFmpeg / OCIO", status: "planned" },
+  { feature: "Proxies, GIF and image-sequence export, OpenTimelineIO", engine: "FFmpeg / OTIO", status: "planned" },
+  { feature: "Visual studio (React dashboard)", engine: "apps/studio", status: "planned" }
+];
+
+async function caps(studio: Studio): Promise<{ caps?: FfmpegCapabilities; error?: StudioError }> {
+  try {
+    return { caps: await studio.ffmpeg.capabilities() };
+  } catch (error) {
+    return { error: toStudioError(error) };
+  }
+}
+
+export const systemTools: ToolModule = (server, studio) => {
+  server.registerTool(
+    "list_capabilities",
+    {
+      title: "List capabilities",
+      description: `What this server can do on this machine: effects and transitions (with parameters, ranges and whether this FFmpeg build supports them), export presets, containers and codecs, hardware encoders, analysis kinds, and features that are planned but not available. Check it before promising a result.`,
+      inputSchema: z.strictObject({
+        section: z.enum(["all", "effects", "export", "analysis", "planned"]).default("all")
+      }),
+      annotations: READ_ONLY
+    },
+    async ({ section }) =>
+      respond(async () => {
+        const { caps: c, error } = await caps(studio);
+        const effects = EFFECT_CATALOG.map((e) => {
+          const missing = c ? e.requirements.ffmpegFilters.filter((f) => !c.filters.has(f)) : e.requirements.ffmpegFilters;
+          return {
+            id: e.id,
+            name: e.name,
+            category: e.category,
+            status: e.status === "planned" ? "planned" : missing.length ? "unavailable_in_this_ffmpeg" : "available",
+            ...(missing.length && e.status === "available" ? { missing_filters: missing } : {}),
+            description: e.description,
+            params: e.params,
+            performance: e.performance,
+            gpu: e.requirements.gpu,
+            preview: e.preview,
+            export: e.export,
+            ...(e.notes ? { notes: e.notes } : {})
+          };
+        });
+        const data: Record<string, unknown> = { server: { name: SERVER_NAME, version: SERVER_VERSION, project_schema_version: PROJECT_SCHEMA_VERSION } };
+        if (error) data.ffmpeg_error = error.toJSON();
+        if (section === "all" || section === "effects") data.effects = effects;
+        if (section === "all" || section === "export") {
+          data.export = {
+            presets: EXPORT_PRESETS.map((p) => ({ id: p.id, name: p.name, description: p.description, canvas: p.canvas, settings: p.settings })),
+            containers: CONTAINER_RULES,
+            hardware_encoders: c?.hardwareEncoders ?? [],
+            hardware_acceleration: studio.config.hardwareAcceleration,
+            note: "Hardware encoding falls back to CPU automatically if it fails. Every export is validated with ffprobe."
+          };
+        }
+        if (section === "all" || section === "analysis") {
+          data.analysis = {
+            available: [
+              { kind: "silence", tool: "detect_silence", provenance: "measured" },
+              { kind: "black_frames", tool: "detect_black_frames", provenance: "measured" },
+              { kind: "scenes", tool: "detect_scenes", provenance: "measured" },
+              { kind: "frozen_frames", tool: "detect_frozen_frames", provenance: "measured" },
+              { kind: "loudness", tool: "analyze_audio", provenance: "measured" }
+            ],
+            edit_plan_strategies: ["remove_silence"]
+          };
+        }
+        if (section === "all" || section === "planned") data.planned = PLANNED;
+        return { data };
+      })
+  );
+
+  server.registerTool(
+    "check_dependencies",
+    {
+      title: "Check dependencies",
+      description: "Verify FFmpeg/FFprobe are installed and have the filters and encoders this server needs. Reports exactly what is missing and what it affects.",
+      inputSchema: z.strictObject({}),
+      annotations: READ_ONLY
+    },
+    async () =>
+      respond(async () => {
+        const { caps: c, error } = await caps(studio);
+        if (!c) {
+          return {
+            data: {
+              ok: false,
+              ffmpeg: { path: studio.config.ffmpegPath, found: false, error: error?.toJSON() },
+              hint: "Install FFmpeg (macOS: brew install ffmpeg) or set ffmpegPath / ffprobePath in video-studio.config.json."
+            }
+          };
+        }
+        const missingByFeature = Object.fromEntries(
+          Object.entries(CORE_FILTERS)
+            .map(([feature, filters]) => [feature, filters.filter((f) => !c.filters.has(f))] as const)
+            .filter(([, m]) => m.length > 0)
+        );
+        const encoders = ["libx264", "libx265", "libvpx-vp9", "libsvtav1", "libopus", "libmp3lame", "aac", "prores_ks"];
+        const optionalFilters = ["subtitles", "ass", "drawtext", "vidstab", "rubberband", "zscale", "lut3d", "deshake"];
+        return {
+          data: {
+            ok: Object.keys(missingByFeature).length === 0,
+            ffmpeg: { path: studio.config.ffmpegPath, version: c.ffmpegVersion, license: c.license.summary },
+            ffprobe: { path: studio.config.ffprobePath, version: c.ffprobeVersion },
+            missing_core_filters: missingByFeature,
+            encoders: Object.fromEntries(encoders.map((e) => [e, c.encoders.has(e)])),
+            hardware_encoders: c.hardwareEncoders,
+            optional_filters: Object.fromEntries(optionalFilters.map((f) => [f, c.filters.has(f)])),
+            optional_engines: { "whisper.cpp": "not integrated yet", piper: "not integrated yet" }
+          }
+        };
+      })
+  );
+
+  server.registerTool(
+    "get_system_resources",
+    {
+      title: "System resources",
+      description: "CPU, memory, free disk space where projects and renders are stored, and the configured job limits. Check before large renders.",
+      inputSchema: z.strictObject({}),
+      annotations: READ_ONLY
+    },
+    async () =>
+      respond(async () => {
+        const cpus = os.cpus();
+        let disk: Record<string, unknown> = {};
+        try {
+          const s = await statfs(studio.config.dataDir);
+          disk = { path: studio.config.dataDir, free_bytes: s.bavail * s.bsize, total_bytes: s.blocks * s.bsize };
+        } catch {
+          disk = { path: studio.config.dataDir, error: "unavailable" };
+        }
+        const running = studio.jobs.list({ limit: 200 }).filter((j) => j.status === "running" || j.status === "queued");
+        return {
+          data: {
+            platform: `${os.platform()} ${os.release()} (${os.arch()})`,
+            cpu: { model: cpus[0]?.model ?? "unknown", cores: cpus.length, load_average: os.loadavg().map((n) => Math.round(n * 100) / 100) },
+            memory: { total_bytes: os.totalmem(), free_bytes: os.freemem() },
+            disk,
+            node: process.version,
+            jobs: { active: running.length, limits: { renders: studio.config.limits.maxConcurrentRenders, analyses: studio.config.limits.maxConcurrentAnalyses } }
+          }
+        };
+      })
+  );
+
+  server.registerTool(
+    "get_license_report",
+    {
+      title: "Licence report",
+      description: "Licences of this server, its runtime dependencies and the detected FFmpeg build, plus licence/attribution info recorded on a project's assets.",
+      inputSchema: z.strictObject({ project_id: z.string().max(64).optional().describe("Also list the licences recorded for this project's media") }),
+      annotations: READ_ONLY
+    },
+    async ({ project_id }) =>
+      respond(async () => {
+        const { caps: c } = await caps(studio);
+        const data: Record<string, unknown> = {
+          server: { name: SERVER_NAME, license: "Apache-2.0" },
+          runtime_dependencies: [
+            { name: "@modelcontextprotocol/server", license: "Apache-2.0", bundled: true },
+            { name: "@modelcontextprotocol/core", license: "Apache-2.0", bundled: true },
+            { name: "@opentelemetry/api", license: "Apache-2.0", bundled: true },
+            { name: "zod", license: "MIT", bundled: true }
+          ],
+          external_tools: [
+            {
+              name: "FFmpeg",
+              bundled: false,
+              detected_build: c ? c.license.summary : "not detected",
+              note: c?.license.gpl
+                ? "This FFmpeg build is GPL (built with --enable-gpl). It is run as a separate program, not linked; redistributing that binary carries GPL obligations."
+                : "LGPL build (or not detected). It is run as a separate program."
+            }
+          ],
+          paid_services: "none required"
+        };
+        if (project_id) {
+          const project = await studio.store.load(project_id);
+          data.project_media = project.assets.map((a) => ({ asset_id: a.id, name: a.name, license: a.license ?? "not recorded" }));
+          const unlicensed = project.assets.filter((a) => !a.license).length;
+          if (unlicensed) data.project_note = `${unlicensed} asset(s) have no licence recorded. Record it when importing (import_media license) before publishing.`;
+        }
+        return { data };
+      })
+  );
+
+  server.registerTool(
+    "get_diagnostics",
+    {
+      title: "Diagnostics",
+      description: "Server configuration (allowed folders, data folder, limits), config warnings, FFmpeg status and recent failed jobs. Start here when something does not work, e.g. a path is refused.",
+      inputSchema: z.strictObject({}),
+      annotations: READ_ONLY
+    },
+    async () =>
+      respond(async () => {
+        const { caps: c, error } = await caps(studio);
+        const failed = studio.jobs
+          .list({ limit: 100 })
+          .filter((j) => j.status === "failed" || j.status === "interrupted")
+          .slice(0, 10)
+          .map((j) => ({ job_id: j.id, label: j.label, status: j.status, error: j.error, finished_at: j.finishedAt }));
+        return {
+          data: {
+            server: { name: SERVER_NAME, version: SERVER_VERSION, started_at: studio.startedAt, node: process.version },
+            config: describeConfig(studio.config),
+            ffmpeg: c ? { ok: true, version: c.ffmpegVersion, license: c.license.summary, hardware_encoders: c.hardwareEncoders } : { ok: false, error: error?.toJSON() },
+            jobs_interrupted_at_startup: studio.recoveredJobs,
+            recent_failed_jobs: failed
+          }
+        };
+      })
+  );
+};

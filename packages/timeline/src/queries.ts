@@ -1,0 +1,149 @@
+import {
+  type Asset,
+  type Clip,
+  type Keyframe,
+  type Rational,
+  type Ticks,
+  type Track,
+  type TrackKind,
+  type VideoProject,
+  framesToTicks,
+  scaleTicks,
+  snapToFrame
+} from "@video-studio/project-schema";
+import { TimelineError } from "./errors.js";
+
+export const clipEnd = (clip: Clip): Ticks => clip.start + clip.duration;
+
+/** Source media consumed by the clip. */
+export const sourceDuration = (clip: Clip): Ticks => scaleTicks(clip.duration, clip.speed);
+
+export const sourceOut = (clip: Clip): Ticks => clip.sourceIn + sourceDuration(clip);
+
+export function requireTrack(project: VideoProject, trackId: string): Track {
+  const track = project.tracks.find((t) => t.id === trackId);
+  if (!track) {
+    throw new TimelineError("not_found", `Track ${trackId} not found.`, "Call get_timeline to list track ids.");
+  }
+  return track;
+}
+
+export interface ClipLocation {
+  track: Track;
+  clip: Clip;
+  index: number;
+}
+
+export function findClip(project: VideoProject, clipId: string): ClipLocation | undefined {
+  for (const track of project.tracks) {
+    const index = track.clips.findIndex((c) => c.id === clipId);
+    if (index >= 0) return { track, clip: track.clips[index]!, index };
+  }
+  return undefined;
+}
+
+export function requireClip(project: VideoProject, clipId: string): ClipLocation {
+  const found = findClip(project, clipId);
+  if (!found) throw new TimelineError("not_found", `Clip ${clipId} not found.`, "Call get_timeline to list clip ids.");
+  return found;
+}
+
+export function requireAsset(project: VideoProject, assetId: string): Asset {
+  const asset = project.assets.find((a) => a.id === assetId);
+  if (!asset) throw new TimelineError("not_found", `Asset ${assetId} not found.`, "Call list_assets, or import_media first.");
+  return asset;
+}
+
+export function assertUnlocked(track: Track): void {
+  if (track.locked) {
+    throw new TimelineError("locked", `Track "${track.name}" (${track.id}) is locked.`, "Unlock it with update_track, or edit another track.");
+  }
+}
+
+/** Source length available for a clip; still images are unbounded. */
+export function assetSourceLength(asset: Asset): Ticks {
+  return asset.kind === "image" ? Number.MAX_SAFE_INTEGER : asset.media.durationTicks;
+}
+
+export function frameTicks(project: VideoProject): Ticks {
+  return framesToTicks(1, project.settings.frameRate);
+}
+
+export function snap(project: VideoProject, ticks: Ticks, mode: "floor" | "round" | "ceil" = "round"): Ticks {
+  return snapToFrame(ticks, project.settings.frameRate, mode);
+}
+
+export function isTrackCompatible(kind: TrackKind, asset: Asset): boolean {
+  if (kind === "video") return asset.kind === "video" || asset.kind === "image";
+  if (kind === "audio") return asset.kind === "audio" || (asset.kind === "video" && asset.media.hasAudio);
+  return false;
+}
+
+export function overlapping(track: Track, start: Ticks, end: Ticks, excludeIds: ReadonlySet<string> = new Set()): Clip[] {
+  return track.clips.filter((c) => !excludeIds.has(c.id) && c.start < end && clipEnd(c) > start);
+}
+
+export function projectDuration(project: VideoProject): Ticks {
+  let end = 0;
+  for (const track of project.tracks) {
+    for (const clip of track.clips) end = Math.max(end, clipEnd(clip));
+    for (const cue of track.cues) end = Math.max(end, cue.end);
+  }
+  return end;
+}
+
+export function sortTrack(track: Track): void {
+  track.clips.sort((a, b) => a.start - b.start);
+  track.cues.sort((a, b) => a.start - b.start);
+}
+
+/** The clip that ends exactly where `clip` starts on the same track. */
+export function previousAdjacent(track: Track, clip: Clip): Clip | undefined {
+  return track.clips.find((c) => c.id !== clip.id && clipEnd(c) === clip.start);
+}
+
+export function nextAdjacent(track: Track, clip: Clip): Clip | undefined {
+  return track.clips.find((c) => c.id !== clip.id && c.start === clipEnd(clip));
+}
+
+/** Interpolated keyframe value at clip-relative time `at`. */
+export function keyframeValueAt(keyframes: readonly Keyframe[], at: Ticks): number | undefined {
+  if (keyframes.length === 0) return undefined;
+  const sorted = [...keyframes].sort((a, b) => a.at - b.at);
+  const first = sorted[0]!;
+  if (at <= first.at) return first.value;
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i]!;
+    const b = sorted[i + 1]!;
+    if (at >= a.at && at <= b.at) {
+      if (a.interpolation === "hold" || b.at === a.at) return a.value;
+      return a.value + ((b.value - a.value) * (at - a.at)) / (b.at - a.at);
+    }
+  }
+  return sorted[sorted.length - 1]!.value;
+}
+
+/**
+ * Keyframes restricted to clip-relative [from, to], rebased so `from` becomes 0.
+ * Boundary points are interpolated so the envelope keeps its shape.
+ */
+export function sliceKeyframes(keyframes: readonly Keyframe[], from: Ticks, to: Ticks): Keyframe[] {
+  if (keyframes.length === 0) return [];
+  const out: Keyframe[] = [];
+  const properties = new Set(keyframes.map((k) => k.property));
+  for (const property of properties) {
+    const own = keyframes.filter((k) => k.property === property).sort((a, b) => a.at - b.at);
+    const inside = own.filter((k) => k.at >= from && k.at <= to).map((k) => ({ ...k, at: k.at - from }));
+    const startValue = keyframeValueAt(own, from)!;
+    const endValue = keyframeValueAt(own, to)!;
+    if (!inside.some((k) => k.at === 0)) inside.unshift({ property, at: 0, value: startValue, interpolation: "linear" });
+    if (!inside.some((k) => k.at === to - from)) inside.push({ property, at: to - from, value: endValue, interpolation: "linear" });
+    out.push(...inside);
+  }
+  return out;
+}
+
+export function speedIsValid(speed: Rational): boolean {
+  const v = speed.num / speed.den;
+  return v >= 0.1 && v <= 16;
+}

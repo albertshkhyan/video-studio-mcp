@@ -1,0 +1,18 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.DS_Store
+
+# Local, personal Claude Code settings
+.claude/settings.local.json
+
+# Runtime data (projects, caches, renders) created during development
+.video-studio/
+fixtures/generated/
+*.log
+.env
+.env.*
+
+# Personal server config (copy from video-studio.config.example.json)
+video-studio.config.json

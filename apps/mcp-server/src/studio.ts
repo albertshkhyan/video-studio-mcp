@@ -1,0 +1,46 @@
+import path from "node:path";
+import { JobManager, Logger, PathGuard, ProjectStore, type StudioConfig, ensureDir, loadConfig } from "@video-studio/core";
+import { Ffmpeg } from "@video-studio/media-engine";
+
+export const SERVER_NAME = "video-studio-mcp";
+export const SERVER_VERSION = "0.1.0";
+
+/**
+ * Long-lived services shared by every MCP connection in this process.
+ * Created once at start-up; the per-connection McpServer only closes over it.
+ */
+export interface Studio {
+  config: StudioConfig;
+  logger: Logger;
+  guard: PathGuard;
+  ffmpeg: Ffmpeg;
+  store: ProjectStore;
+  jobs: JobManager;
+  startedAt: string;
+  recoveredJobs: number;
+}
+
+export async function createStudio(options: { env?: NodeJS.ProcessEnv; cwd?: string } = {}): Promise<Studio> {
+  const config = loadConfig(options);
+  const logger = new Logger(config.logLevel);
+  await ensureDir(config.dataDir);
+  const projectsDir = await ensureDir(path.join(config.dataDir, "projects"));
+  const jobs = new JobManager(path.join(config.dataDir, "jobs"), {
+    render: config.limits.maxConcurrentRenders,
+    analysis: config.limits.maxConcurrentAnalyses,
+    media: 2
+  });
+  const { recovered } = await jobs.init();
+  for (const warning of config.warnings) logger.warn(warning);
+  if (recovered > 0) logger.warn(`${recovered} job(s) were interrupted by the last shutdown and are marked "interrupted".`);
+  return {
+    config,
+    logger,
+    guard: new PathGuard(config.allowedRoots, [config.dataDir]),
+    ffmpeg: new Ffmpeg(config),
+    store: new ProjectStore(projectsDir, config.history.limit),
+    jobs,
+    startedAt: new Date().toISOString(),
+    recoveredJobs: recovered
+  };
+}

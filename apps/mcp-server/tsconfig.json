@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "rootDir": "src", "outDir": "dist" },
+  "include": ["src/**/*.ts"],
+  "exclude": ["src/**/*.test.ts"],
+  "references": [
+    { "path": "../../packages/project-schema" },
+    { "path": "../../packages/timeline" },
+    { "path": "../../packages/core" },
+    { "path": "../../packages/media-engine" },
+    { "path": "../../packages/edit-planner" }
+  ]
+}

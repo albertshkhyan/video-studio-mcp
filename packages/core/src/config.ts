@@ -1,0 +1,188 @@
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+import * as z from "zod/v4";
+import { StudioError } from "./errors.js";
+
+/**
+ * video-studio.config.json
+ *
+ * Looked up in this order (first found wins):
+ *   1. $VIDEO_STUDIO_CONFIG
+ *   2. <cwd>/video-studio.config.json
+ *   3. ~/.config/video-studio/config.json
+ * Environment variables then override individual fields (see ENV_OVERRIDES).
+ */
+export const ConfigFileSchema = z.strictObject({
+  $schema: z.string().optional(),
+  /** Where projects, analysis results, renders and caches are stored. */
+  dataDir: z.string().optional(),
+  /** Folders the server may read media from and write exports to. */
+  allowedRoots: z.array(z.string()).default([]),
+  ffmpegPath: z.string().default("ffmpeg"),
+  ffprobePath: z.string().default("ffprobe"),
+  /** "auto" uses VideoToolbox (or other hardware encoders) when present, else CPU. */
+  hardwareAcceleration: z.enum(["auto", "off"]).default("auto"),
+  limits: z
+    .strictObject({
+      probeTimeoutMs: z.number().int().min(1000).default(30_000),
+      frameTimeoutMs: z.number().int().min(1000).default(120_000),
+      analysisTimeoutMs: z.number().int().min(10_000).default(30 * 60_000),
+      renderTimeoutMs: z.number().int().min(10_000).default(6 * 60 * 60_000),
+      maxConcurrentRenders: z.number().int().min(1).max(16).default(1),
+      maxConcurrentAnalyses: z.number().int().min(1).max(16).default(2),
+      /** FFmpeg -threads per process; 0 lets FFmpeg decide. */
+      ffmpegThreads: z.number().int().min(0).max(128).default(0),
+      maxImportBytes: z.number().int().min(1).default(500 * 1024 ** 3)
+    })
+    .default({
+      probeTimeoutMs: 30_000,
+      frameTimeoutMs: 120_000,
+      analysisTimeoutMs: 30 * 60_000,
+      renderTimeoutMs: 6 * 60 * 60_000,
+      maxConcurrentRenders: 1,
+      maxConcurrentAnalyses: 2,
+      ffmpegThreads: 0,
+      maxImportBytes: 500 * 1024 ** 3
+    }),
+  preview: z
+    .strictObject({
+      /** Height of preview renders, thumbnails and analysis decodes. */
+      maxHeight: z.number().int().min(144).max(2160).default(540)
+    })
+    .default({ maxHeight: 540 }),
+  history: z.strictObject({ limit: z.number().int().min(1).max(1000).default(100) }).default({ limit: 100 }),
+  logLevel: z.enum(["error", "warn", "info", "debug"]).default("info")
+});
+export type ConfigFile = z.infer<typeof ConfigFileSchema>;
+
+export interface StudioConfig extends Omit<ConfigFile, "dataDir" | "allowedRoots" | "$schema"> {
+  dataDir: string;
+  /** Real paths of the allowed roots that exist. */
+  allowedRoots: string[];
+  /** Where the config came from, for diagnostics. */
+  source: string;
+  warnings: string[];
+}
+
+export const ENV_OVERRIDES = {
+  VIDEO_STUDIO_CONFIG: "Path to a config file",
+  VIDEO_STUDIO_ROOTS: `Allowed roots, separated by "${path.delimiter}"`,
+  VIDEO_STUDIO_DATA_DIR: "Data directory",
+  VIDEO_STUDIO_FFMPEG: "FFmpeg executable",
+  VIDEO_STUDIO_FFPROBE: "FFprobe executable",
+  VIDEO_STUDIO_HWACCEL: '"auto" or "off"',
+  VIDEO_STUDIO_LOG_LEVEL: "error | warn | info | debug"
+} as const;
+
+function expandHome(p: string): string {
+  if (p === "~") return homedir();
+  if (p.startsWith("~/")) return path.join(homedir(), p.slice(2));
+  return p;
+}
+
+function resolveFrom(base: string, p: string): string {
+  const expanded = expandHome(p);
+  return path.isAbsolute(expanded) ? path.normalize(expanded) : path.resolve(base, expanded);
+}
+
+export interface LoadConfigOptions {
+  env?: NodeJS.ProcessEnv;
+  cwd?: string;
+}
+
+export function loadConfig(options: LoadConfigOptions = {}): StudioConfig {
+  const env = options.env ?? process.env;
+  const cwd = options.cwd ?? process.cwd();
+  const candidates = [
+    env.VIDEO_STUDIO_CONFIG ? resolveFrom(cwd, env.VIDEO_STUDIO_CONFIG) : undefined,
+    path.join(cwd, "video-studio.config.json"),
+    path.join(homedir(), ".config", "video-studio", "config.json")
+  ].filter((p): p is string => Boolean(p));
+
+  let raw: unknown = {};
+  let source = "defaults";
+  let baseDir = cwd;
+  for (const candidate of candidates) {
+    if (!existsSync(candidate)) {
+      if (candidate === candidates[0] && env.VIDEO_STUDIO_CONFIG) {
+        throw new StudioError("not_found", `VIDEO_STUDIO_CONFIG points to a missing file: ${candidate}`);
+      }
+      continue;
+    }
+    try {
+      raw = JSON.parse(readFileSync(candidate, "utf8"));
+    } catch (error) {
+      throw new StudioError("invalid_input", `Config file ${candidate} is not valid JSON: ${(error as Error).message}`);
+    }
+    source = candidate;
+    baseDir = path.dirname(candidate);
+    break;
+  }
+
+  const parsed = ConfigFileSchema.safeParse(raw);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
+    throw new StudioError("invalid_input", `Invalid config in ${source}: ${issues}`, "See video-studio.config.example.json.");
+  }
+  const file = parsed.data;
+  const warnings: string[] = [];
+
+  let roots = file.allowedRoots.map((r) => resolveFrom(baseDir, r));
+  if (env.VIDEO_STUDIO_ROOTS) {
+    roots = env.VIDEO_STUDIO_ROOTS.split(path.delimiter).filter(Boolean).map((r) => resolveFrom(cwd, r));
+  }
+  if (roots.length === 0) {
+    roots = [cwd];
+    warnings.push(`No allowedRoots configured; only ${cwd} is accessible. Set VIDEO_STUDIO_ROOTS or allowedRoots in video-studio.config.json.`);
+  }
+  const realRoots: string[] = [];
+  for (const root of roots) {
+    try {
+      if (!statSync(root).isDirectory()) throw new Error("not a directory");
+      const real = realpathSync(root);
+      if (real === path.parse(real).root) {
+        warnings.push(`Ignored allowed root "${root}": the filesystem root is too broad.`);
+        continue;
+      }
+      realRoots.push(real);
+    } catch {
+      warnings.push(`Ignored allowed root "${root}": it does not exist or is not a folder.`);
+    }
+  }
+
+  const dataDir = resolveFrom(cwd, env.VIDEO_STUDIO_DATA_DIR ?? (file.dataDir ? resolveFrom(baseDir, file.dataDir) : path.join(homedir(), ".video-studio")));
+  const hw = env.VIDEO_STUDIO_HWACCEL;
+  const level = env.VIDEO_STUDIO_LOG_LEVEL;
+
+  return {
+    dataDir,
+    allowedRoots: [...new Set(realRoots)],
+    ffmpegPath: env.VIDEO_STUDIO_FFMPEG ?? file.ffmpegPath,
+    ffprobePath: env.VIDEO_STUDIO_FFPROBE ?? file.ffprobePath,
+    hardwareAcceleration: hw === "off" || hw === "auto" ? hw : file.hardwareAcceleration,
+    limits: file.limits,
+    preview: file.preview,
+    history: file.history,
+    logLevel: level === "error" || level === "warn" || level === "info" || level === "debug" ? level : file.logLevel,
+    source,
+    warnings
+  };
+}
+
+/** Config with secrets-free, path-only fields, safe to show to agents. */
+export function describeConfig(config: StudioConfig): Record<string, unknown> {
+  return {
+    source: config.source,
+    dataDir: config.dataDir,
+    allowedRoots: config.allowedRoots,
+    ffmpegPath: config.ffmpegPath,
+    ffprobePath: config.ffprobePath,
+    hardwareAcceleration: config.hardwareAcceleration,
+    limits: config.limits,
+    preview: config.preview,
+    history: config.history,
+    logLevel: config.logLevel,
+    warnings: config.warnings
+  };
+}

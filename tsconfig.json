@@ -1,0 +1,11 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/project-schema" },
+    { "path": "packages/timeline" },
+    { "path": "packages/core" },
+    { "path": "packages/media-engine" },
+    { "path": "packages/edit-planner" },
+    { "path": "apps/mcp-server" }
+  ]
+}
