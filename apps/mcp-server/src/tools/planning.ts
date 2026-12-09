@@ -1,7 +1,7 @@
 import * as z from "zod/v4";
 import { StudioError } from "@video-studio/core";
-import { DEFAULT_FILLERS, applyPlanOperations, assetsNeedingSilenceAnalysis, planKeepSegments, planRemoveSilence, planRemoveWords } from "@video-studio/edit-planner";
-import type { EditPlan } from "@video-studio/project-schema";
+import { DEFAULT_FILLERS, applyPlanOperations, assetsNeedingSilenceAnalysis, planKeepSegments, planRemoveSilence, planRemoveWords, planSnapToBeats } from "@video-studio/edit-planner";
+import type { AnalysisResult, EditPlan } from "@video-studio/project-schema";
 import { edit, projectDuration } from "@video-studio/timeline";
 import type { Studio } from "../studio.js";
 import { WaitSeconds, jobView, respond, sec, waitForJob } from "../util.js";
@@ -36,6 +36,15 @@ const KeepSegmentsInput = {
   transcript_id: z.string().max(64).optional().describe("keep_segments: transcript the segment ids come from"),
   segment_ids: z.array(z.string().max(64)).max(2000).optional().describe("keep_segments: transcript segments to keep, from get_transcript / search_transcript"),
   keep_padding_seconds: z.number().min(0).max(2).default(0.15).describe("keep_segments: source time kept around each kept segment")
+};
+
+const SnapToBeatsInput = {
+  music_asset_id: z.string().max(64).optional().describe("snap_to_beats: the music asset (its latest beats analysis is used, or detect_beats is run)"),
+  analysis_id: z.string().max(64).optional().describe("snap_to_beats: a specific beats analysis (from detect_beats)"),
+  track_id: z.string().max(64).optional().describe("snap_to_beats: track whose cuts move (default: the first unlocked video track with back-to-back clips)"),
+  max_shift_seconds: z.number().min(0.01).max(2).default(0.25).describe("snap_to_beats: furthest a cut may move to reach a beat"),
+  every_nth_beat: z.number().int().min(1).max(16).default(1).describe("snap_to_beats: only use every Nth beat (2 = half time, 4 = once per bar in 4/4)"),
+  min_strength: z.number().min(0).max(1).default(0).describe("snap_to_beats: ignore beats weaker than this (0–1)")
 };
 
 export const planningTools: ToolModule = (server, studio: Studio) => {
@@ -121,6 +130,56 @@ export const planningTools: ToolModule = (server, studio: Studio) => {
     return planned(plan, project.revision);
   }
 
+  async function createSnapToBeatsPlan(
+    args: {
+      project_id: string;
+      music_asset_id?: string | undefined;
+      analysis_id?: string | undefined;
+      track_id?: string | undefined;
+      max_shift_seconds: number;
+      every_nth_beat: number;
+      min_strength: number;
+    },
+    signal: AbortSignal
+  ) {
+    let analysis: AnalysisResult | undefined;
+    let ran: string | undefined;
+    if (args.analysis_id) {
+      analysis = await store.getAnalysis(args.project_id, args.analysis_id);
+    } else if (args.music_asset_id) {
+      analysis = (await store.listAnalyses(args.project_id, { assetId: args.music_asset_id, kind: "beats" }))[0];
+      if (!analysis) {
+        analysis = await runAnalysis(studio, args.project_id, args.music_asset_id, "beats", {}, { signal });
+        ran = analysis.id;
+      }
+    } else {
+      const project = await store.load(args.project_id);
+      const onTimeline = new Set(project.tracks.flatMap((t) => t.clips.map((c) => c.assetId)));
+      analysis = (await store.listAnalyses(args.project_id, { kind: "beats" })).find((a) => onTimeline.has(a.assetId));
+      if (!analysis) throw new StudioError("invalid_input", "No beats analysis of music on the timeline.", "Pass music_asset_id (beats are detected automatically) or run detect_beats first.");
+    }
+    const project = await store.load(args.project_id);
+    const plan = planSnapToBeats(project, analysis, {
+      ...(args.track_id ? { trackId: args.track_id } : {}),
+      maxShiftSeconds: args.max_shift_seconds,
+      everyNthBeat: args.every_nth_beat,
+      minStrength: args.min_strength
+    });
+    await store.savePlan(plan);
+    const bpm = analysis.summary.bpm;
+    return {
+      data: {
+        ...planView(plan, project.revision),
+        beats: { analysis_id: analysis.id, asset_id: analysis.assetId, bpm, tempo_confidence: analysis.summary.tempoConfidence },
+        ...(ran ? { analyses_run: [ran] } : {}),
+        next_step:
+          plan.operations.length === 0
+            ? "No cut is within max_shift_seconds of a beat. Raise max_shift_seconds, or lower every_nth_beat / min_strength."
+            : "Each operation moves one cut (roll edit: the clips on both sides trim and extend; the duration does not change). Review, preview_edit_plan with render_preview, then apply_edit_plan."
+      }
+    };
+  }
+
   server.registerTool(
     "create_edit_plan",
     {
@@ -131,15 +190,23 @@ Strategies (cuts ripple all unlocked tracks so they stay in sync):
 - remove_silence: cut pauses measured in the reference track's audio. Uses stored silence analyses and runs missing ones. Params: min_remove_seconds, padding_seconds, noise_db.
 - remove_words: cut words or phrases found in transcripts; default the hesitation fillers. Params: words, max_trailing_seconds, min_confidence. Needs transcribe_audio.
 - keep_segments: keep only the chosen transcript segments of the asset and cut the rest (select footage by what is said). Params: transcript_id, segment_ids, keep_padding_seconds.
+- snap_to_beats: move existing cuts on one track onto nearby music beats with roll edits (nothing is removed; the duration is unchanged). Params: music_asset_id or analysis_id, track_id, max_shift_seconds, every_nth_beat, min_strength.
 Each operation has timeline start/end, a reason, a confidence score, provenance (measured / heuristic / ai_interpretation) and its evidence. The plan records the project revision; it goes stale if the project changes.
-Planned strategies (not yet available): highlights, jump cuts, beat sync, reframe to vertical.`,
-      inputSchema: z.strictObject({ strategy: z.enum(["remove_silence", "remove_words", "keep_segments"]).default("remove_silence"), ...RemoveSilenceInput, ...RemoveWordsInput, ...KeepSegmentsInput }),
+Planned strategies (not yet available): highlights, jump cuts, reframe to vertical.`,
+      inputSchema: z.strictObject({
+        strategy: z.enum(["remove_silence", "remove_words", "keep_segments", "snap_to_beats"]).default("remove_silence"),
+        ...RemoveSilenceInput,
+        ...RemoveWordsInput,
+        ...KeepSegmentsInput,
+        ...SnapToBeatsInput
+      }),
       annotations: EDIT
     },
     async (args, ctx) =>
       respond(() => {
         if (args.strategy === "remove_words") return createRemoveWordsPlan(args);
         if (args.strategy === "keep_segments") return createKeepSegmentsPlan(args);
+        if (args.strategy === "snap_to_beats") return createSnapToBeatsPlan(args, ctx.mcpReq.signal);
         return createRemoveSilencePlan(args, ctx.mcpReq.signal);
       })
   );
@@ -164,6 +231,18 @@ Planned strategies (not yet available): highlights, jump cuts, beat sync, refram
       annotations: EDIT
     },
     async (args, ctx) => respond(() => createRemoveSilencePlan(args, ctx.mcpReq.signal))
+  );
+
+  server.registerTool(
+    "synchronize_to_music",
+    {
+      title: "Synchronise cuts to music (plan)",
+      description:
+        "Shortcut for create_edit_plan with strategy snap_to_beats: propose moving the cuts of a track onto the beats of a music asset that is on the timeline. Beats are detected if needed. Returns a plan to review; nothing changes until apply_edit_plan. Example: {project_id, music_asset_id, max_shift_seconds: 0.3, every_nth_beat: 2}.",
+      inputSchema: z.strictObject({ project_id: ProjectId, ...SnapToBeatsInput }),
+      annotations: EDIT
+    },
+    async (args, ctx) => respond(() => createSnapToBeatsPlan(args, ctx.mcpReq.signal))
   );
 
   server.registerTool(

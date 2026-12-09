@@ -9,7 +9,7 @@ The agent works on a saved, editable project, not on files. It imports media, bu
 - **Frame-accurate:** time is stored as integer ticks (705,600,000 per second), so NTSC rates such as 29.97 stay exact.
 - **Honest capabilities:** effects that are not implemented are refused, never approximated. `list_capabilities` reports what this machine supports.
 
-> **Status: 0.2 ("Words").** The core editing, analysis, planning and export pipeline works end to end, plus transcription, transcript-based editing, styled and burned-in captions, and narration. Audio and colour tools, AI vision and the visual studio are on the [roadmap](ROADMAP.md).
+> **Status: 0.3 ("Audio studio and colour").** The core editing, analysis, planning and export pipeline works end to end, with transcription, transcript-based editing, captions and narration (0.2), and now audio clean-up and QA reports, beat detection and cutting to music, colour analysis, correction, matching, scopes and before/after frames. AI vision and the visual studio are on the [roadmap](ROADMAP.md).
 
 ## Requirements
 
@@ -39,6 +39,7 @@ npm test             # unit + engine integration tests
 npm run fixtures     # generate test media into fixtures/generated
 npm run smoke        # build, start the server over stdio, run 53 tool calls
 npm run smoke:speech # transcription, filler cuts, captions (with burn-in), narration, ducking
+npm run smoke:audio-color # beats and cutting to music, audio QA, audio effects, colour correction, matching, scopes
 ```
 
 `smoke:speech` needs whisper.cpp with a model and macOS `say` (to make a speech clip); it skips otherwise. Piper is replaced by a stub there, so it checks the narration contract, not voice quality.
@@ -94,9 +95,11 @@ Relative paths in the config file are resolved from the config file's folder, an
 |---|---|
 | Projects | `create_project` `list_projects` `open_project` `inspect_project` `get_project_status` `save_project` (snapshot) `restore_snapshot` `duplicate_project` `delete_project` `undo` `redo` |
 | Media | `import_media` `inspect_media` `list_assets` `relink_asset` `remove_asset` `generate_thumbnails` `extract_frames` `generate_contact_sheet` `generate_waveform` `extract_audio` |
-| Timeline | `get_timeline` `create_track` `update_track` `remove_track` `add_clip` `update_clip` `remove_clip` `split_clip` `trim_clip` (trim, ripple, roll, slip, slide) `move_clip` `ripple_delete` `set_clip_speed` `add_keyframe` `add_transition` `apply_effect` `remove_effect` `add_marker` `remove_marker` `update_subtitles` |
-| Analysis | `analyze_video` `detect_silence` `detect_scenes` `detect_black_frames` `detect_frozen_frames` `analyze_audio` `get_analysis` |
-| Automatic editing | `create_edit_plan` (remove_silence, remove_words, keep_segments) `remove_silence` `remove_fillers` `preview_edit_plan` `apply_edit_plan` `reject_edit_plan` `list_edit_plans` |
+| Timeline | `get_timeline` `create_track` `update_track` `remove_track` `add_clip` `update_clip` `remove_clip` `split_clip` `trim_clip` (trim, ripple, roll, slip, slide) `move_clip` `ripple_delete` `set_clip_speed` `add_keyframe` `add_transition` `apply_effect` `update_effect` `remove_effect` `add_marker` `remove_marker` `update_subtitles` |
+| Analysis | `analyze_video` `detect_silence` `detect_scenes` `detect_black_frames` `detect_frozen_frames` `detect_beats` `analyze_audio` `get_analysis` |
+| Audio | `audio_quality_report` (asset, timeline mix or file) `enhance_audio` `apply_audio_ducking` `generate_waveform` `extract_audio` |
+| Colour | `analyze_colors` `apply_color_correction` (auto or manual) `match_color_grade` `apply_lut` `generate_color_scopes` `render_before_after` |
+| Automatic editing | `create_edit_plan` (remove_silence, remove_words, keep_segments, snap_to_beats) `remove_silence` `remove_fillers` `synchronize_to_music` `preview_edit_plan` `apply_edit_plan` `reject_edit_plan` `list_edit_plans` |
 | Speech and captions | `transcribe_audio` `get_transcript` `search_transcript` `generate_subtitles` `apply_caption_style` `remove_fillers` `list_voices` `generate_narration` `apply_audio_ducking` |
 | Rendering | `render_frame` `render_segment` `render_video` `get_render_status` `cancel_render` `validate_export` `export_timeline` (JSON, SRT, VTT, ASS) |
 | System | `list_capabilities` `check_dependencies` `get_system_resources` `get_license_report` `get_diagnostics` |
@@ -104,13 +107,17 @@ Relative paths in the config file are resolved from the config file's folder, an
 The server also offers:
 
 - **Resources:** projects, timelines, analysis results, transcripts, edit plans, the effect catalog, export presets and caption presets, under `video-studio://…`.
-- **Prompts:** `tighten_talking_head`, `rough_cut`, `caption_and_clean`, `narrate_outline`, `export_for_platform` and `quality_check`.
+- **Prompts:** `tighten_talking_head`, `rough_cut`, `caption_and_clean`, `narrate_outline`, `export_for_platform`, `quality_check`, `clean_up_audio`, `color_grade` and `cut_to_music`.
 
 **Captions:** presets `youtube`, `shorts`, `reels`, `tiktok`, `tutorial`, `documentary` and `product_demo`, scaled to the project size, with word highlighting or karaoke timing. Captions are built through the current edit and keep word timings, so later cuts keep them in sync. Transcripts are stored as `ai_interpretation`, never as measurements.
 
-**Effects:** fade in/out, colour adjust, colour temperature, black and white, blur, sharpen, vignette, film grain, chromatic aberration, chroma key, denoise, stabilise, 3D LUT, audio fades, audio denoise, high-pass, compressor.
+**Video effects:** fade in/out, exposure, colour adjust (brightness, contrast, saturation, gamma), colour temperature, colour balance (shadows/midtones/highlights), RGB curves (presets and custom points), lift/gamma/gain, 3D LUT, HDR-to-SDR tone mapping (HDR sources only; needs zimg), black and white, blur, sharpen, vignette, film grain, chromatic aberration, chroma key, denoise, stabilise.
 
-**Transitions:** cross dissolve and dip to black.
+**Audio effects:** fades, denoise, high-pass, low-pass, three-band equalizer, compressor, limiter, voice enhancement, channel tools (left/right only, mono mix, swap), pitch shift with optional formant preservation (needs FFmpeg with Rubber Band). Speed changes keep the pitch.
+
+**Transitions:** cross dissolve (an audio crossfade on audio tracks) and dip to black.
+
+**Colour management:** see [docs/color-management.md](docs/color-management.md), including the OpenColorIO evaluation.
 
 **Export presets:** YouTube 1080p and 4K, Shorts, Reels, TikTok, LinkedIn, product demo, cinematic trailer, educational, portfolio, ProRes master, WebM VP9, WAV, MP3.
 
@@ -139,11 +146,12 @@ packages/timeline        Editing operations, undo/redo (pure functions, no I/O)
 packages/core            Config, path guard, safe subprocesses, jobs, project store
 packages/subtitle-engine Subtitle formats (SRT, VTT, ASS), caption presets, word-to-caption segmentation
 packages/media-engine    FFmpeg: probe, filter-graph compiler, render, burn-in, analysis, validation
-packages/edit-planner    Edit plans (remove silence, remove words, keep transcript segments)
+packages/edit-planner    Edit plans (remove silence, remove words, keep transcript segments, snap cuts to beats)
 integrations/whisper     whisper.cpp adapter (transcription)
 integrations/piper       Piper adapter (narration)
 scripts/                 Fixture generator
 tests/                   Engine integration tests against real FFmpeg
+docs/                    Design notes (colour management)
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the design, [SECURITY.md](SECURITY.md) for the threat model, and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for licensing.

@@ -25,7 +25,24 @@ export interface StringParamSpec {
   default?: string;
   description: string;
 }
-export type ParamSpec = NumberParamSpec | StringParamSpec;
+export interface EnumParamSpec {
+  name: string;
+  type: "enum";
+  options: readonly string[];
+  default: string;
+  description: string;
+}
+/**
+ * A tone curve: 2–16 "x/y" points with x and y in 0..1 and x increasing,
+ * e.g. "0/0 0.25/0.2 0.75/0.82 1/1". Empty means "leave this channel alone".
+ */
+export interface CurveParamSpec {
+  name: string;
+  type: "curve";
+  default: string;
+  description: string;
+}
+export type ParamSpec = NumberParamSpec | StringParamSpec | EnumParamSpec | CurveParamSpec;
 
 export interface EffectDefinition {
   id: string;
@@ -55,6 +72,12 @@ const num = (name: string, min: number, max: number, def: number, description: s
   description,
   ...(unit ? { unit } : {})
 });
+
+const choice = (name: string, options: readonly string[], def: string, description: string): EnumParamSpec => ({ name, type: "enum", options, default: def, description });
+const curve = (name: string, description: string): CurveParamSpec => ({ name, type: "curve", default: "", description });
+
+/** FFmpeg curves presets (vf_curves). */
+export const CURVE_PRESETS = ["none", "color_negative", "cross_process", "darker", "increase_contrast", "lighter", "linear_contrast", "medium_contrast", "negative", "strong_contrast", "vintage"] as const;
 
 const available = (
   def: Omit<EffectDefinition, "status" | "renderers" | "preview" | "export" | "requirements"> & {
@@ -130,6 +153,64 @@ export const EFFECT_CATALOG: readonly EffectDefinition[] = [
     params: [num("temperature", 1000, 40000, 6500, "Target temperature", "K"), num("mix", 0, 1, 1, "Strength")],
     filters: ["colortemperature"],
     performance: "light"
+  }),
+  available({
+    id: "exposure",
+    name: "Exposure",
+    category: "video",
+    description: "Exposure correction in stops, plus black level (FFmpeg exposure, linear light).",
+    params: [num("exposure", -3, 3, 0, "Exposure change", "stops"), num("black", -0.2, 0.2, 0, "Black level offset")],
+    filters: ["exposure"],
+    performance: "light"
+  }),
+  available({
+    id: "curves",
+    name: "Curves",
+    category: "video",
+    description: 'RGB tone curves: a preset and/or custom curves for master, red, green and blue, as "x/y" points in 0..1 (e.g. master "0/0 0.25/0.2 0.75/0.82 1/1" for an S-curve).',
+    params: [
+      choice("preset", CURVE_PRESETS, "none", "Starting curve preset"),
+      curve("master", "Curve applied to all channels"),
+      curve("red", "Red channel curve"),
+      curve("green", "Green channel curve"),
+      curve("blue", "Blue channel curve")
+    ],
+    filters: ["curves"],
+    performance: "light"
+  }),
+  available({
+    id: "color_balance",
+    name: "Shadows / midtones / highlights",
+    category: "video",
+    description: "Shifts the colour of shadows, midtones and highlights separately (FFmpeg colorbalance). Positive values add that colour, negative values add its complement.",
+    params: (["shadows", "midtones", "highlights"] as const).flatMap((zone) => (["red", "green", "blue"] as const).map((c) => num(`${zone}_${c}`, -1, 1, 0, `${c} in the ${zone}`))),
+    filters: ["colorbalance"],
+    performance: "light"
+  }),
+  available({
+    id: "lift_gamma_gain",
+    name: "Lift / gamma / gain",
+    category: "video",
+    description:
+      "Colour-wheel style primary grade per channel: out = (gain × (in + lift × (1 − in)))^(1/gamma). Master values combine with the per-channel ones (lifts add, gammas and gains multiply).",
+    params: [
+      num("lift", -1, 1, 0, "Master lift (shadows)"),
+      num("gamma", 0.1, 4, 1, "Master gamma (midtones; above 1 brightens)"),
+      num("gain", 0, 4, 1, "Master gain (highlights)"),
+      ...(["r", "g", "b"] as const).flatMap((c) => [num(`lift_${c}`, -1, 1, 0, `Lift, ${c}`), num(`gamma_${c}`, 0.1, 4, 1, `Gamma, ${c}`), num(`gain_${c}`, 0, 4, 1, `Gain, ${c}`)])
+    ],
+    filters: ["lutrgb"],
+    performance: "light"
+  }),
+  available({
+    id: "tonemap_sdr",
+    name: "HDR to SDR tone mapping",
+    category: "video",
+    description: "Converts an HDR (PQ or HLG, BT.2020) clip to SDR BT.709 with a tone-mapping curve. Only for sources tagged as HDR.",
+    params: [choice("algorithm", ["hable", "mobius", "reinhard", "clip"], "hable", "Tone-mapping curve"), num("desaturate", 0, 1, 0, "Desaturate highlights")],
+    filters: ["zscale", "tonemap"],
+    performance: "heavy",
+    notes: "Needs an FFmpeg build with zimg (zscale), e.g. Homebrew ffmpeg-full."
   }),
   available({
     id: "black_and_white",
@@ -265,6 +346,70 @@ export const EFFECT_CATALOG: readonly EffectDefinition[] = [
     performance: "light"
   }),
   available({
+    id: "equalizer",
+    name: "Equalizer",
+    category: "audio",
+    description: "Three-band EQ: low shelf, a parametric mid band and a high shelf. Bands at 0 dB are skipped.",
+    params: [
+      num("low_gain", -24, 24, 0, "Low-shelf gain", "dB"),
+      num("low_frequency", 20, 500, 100, "Low-shelf frequency", "Hz"),
+      num("mid_gain", -24, 24, 0, "Mid-band gain", "dB"),
+      num("mid_frequency", 100, 10000, 1000, "Mid-band centre frequency", "Hz"),
+      num("mid_q", 0.1, 10, 1, "Mid-band Q (higher is narrower)"),
+      num("high_gain", -24, 24, 0, "High-shelf gain", "dB"),
+      num("high_frequency", 1000, 20000, 8000, "High-shelf frequency", "Hz")
+    ],
+    filters: ["bass", "equalizer", "treble"],
+    performance: "light"
+  }),
+  available({
+    id: "low_pass",
+    name: "Low-pass filter",
+    category: "audio",
+    description: "Removes hiss and harshness above a cutoff frequency.",
+    params: [num("frequency", 200, 20000, 12000, "Cutoff", "Hz")],
+    filters: ["lowpass"],
+    performance: "light"
+  }),
+  available({
+    id: "limiter",
+    name: "Limiter",
+    category: "audio",
+    description: "Brick-wall peak limiter (alimiter) with auto-levelling off, so it only catches peaks above the ceiling.",
+    params: [num("ceiling", -12, 0, -1, "Ceiling", "dBFS"), num("release", 1, 1000, 50, "Release", "ms")],
+    filters: ["alimiter"],
+    performance: "light"
+  }),
+  available({
+    id: "voice_enhance",
+    name: "Voice enhance",
+    category: "audio",
+    description:
+      "Speech cleanup chain: rumble cut (80 Hz), noise reduction, mud cut (250 Hz), presence lift (3.5 kHz), de-essing, gentle compression and a -1 dBFS limiter. strength scales every stage.",
+    params: [num("strength", 0, 1, 0.5, "Overall strength")],
+    filters: ["highpass", "afftdn", "equalizer", "deesser", "acompressor", "alimiter"],
+    performance: "moderate"
+  }),
+  available({
+    id: "channels",
+    name: "Channel routing",
+    category: "audio",
+    description: "Use only the left or right channel (e.g. a lavalier on one side), mix to mono, or swap left and right. Applied before the clip is fitted to the project's channel layout.",
+    params: [choice("mode", ["left_only", "right_only", "mono_mix", "swap"], "mono_mix", "Routing")],
+    filters: ["pan"],
+    performance: "light"
+  }),
+  available({
+    id: "pitch_shift",
+    name: "Pitch shift",
+    category: "audio",
+    description: "Changes pitch without changing duration (Rubber Band).",
+    params: [num("semitones", -12, 12, 0, "Pitch change", "semitones"), choice("formants", ["shifted", "preserved"], "shifted", "preserved keeps a voice's character")],
+    filters: ["rubberband"],
+    performance: "moderate",
+    notes: "Needs an FFmpeg build with librubberband, e.g. Homebrew ffmpeg-full. Clip speed changes already keep pitch (atempo)."
+  }),
+  available({
     id: "compressor",
     name: "Compressor",
     category: "audio",
@@ -365,6 +510,16 @@ export function normalizeEffectParams(
         throw new EffectValidationError(`"${spec.name}" = ${value} is out of range.`, `Use a value between ${spec.min} and ${spec.max}${spec.unit ? ` ${spec.unit}` : ""}.`);
       }
       out[spec.name] = value;
+    } else if (spec.type === "enum") {
+      const value = raw === undefined ? spec.default : raw;
+      if (typeof value !== "string" || !spec.options.includes(value)) {
+        throw new EffectValidationError(`"${spec.name}" must be one of: ${spec.options.join(", ")}.`, spec.description);
+      }
+      out[spec.name] = value;
+    } else if (spec.type === "curve") {
+      const value = raw === undefined ? spec.default : raw;
+      if (typeof value !== "string") throw new EffectValidationError(`"${spec.name}" must be a string of x/y points.`, spec.description);
+      out[spec.name] = normalizeCurve(spec.name, value);
     } else {
       const value = raw === undefined ? spec.default : raw;
       if (typeof value !== "string" || value.length === 0) {
@@ -377,4 +532,21 @@ export function normalizeEffectParams(
     }
   }
   return out;
+}
+
+/** Validate and canonicalise a curve string ("x/y x/y ..."); returns "" for an empty curve. */
+export function normalizeCurve(name: string, value: string): string {
+  const text = value.trim();
+  if (!text) return "";
+  const points = text.split(/\s+/).map((pt) => {
+    const m = /^(\d*\.?\d+)\/(\d*\.?\d+)$/.exec(pt);
+    if (!m) throw new EffectValidationError(`Curve "${name}" has a malformed point "${pt.slice(0, 20)}".`, 'Write points as x/y with values in 0..1, e.g. "0/0 0.5/0.6 1/1".');
+    return [Number(m[1]), Number(m[2])] as const;
+  });
+  if (points.length < 2 || points.length > 16) throw new EffectValidationError(`Curve "${name}" needs 2 to 16 points.`, 'e.g. "0/0 0.5/0.6 1/1".');
+  for (const [i, [x, y]] of points.entries()) {
+    if (x > 1 || y > 1) throw new EffectValidationError(`Curve "${name}" point ${i + 1} is outside 0..1.`, "x and y must be between 0 and 1.");
+    if (i > 0 && x <= points[i - 1]![0]) throw new EffectValidationError(`Curve "${name}" x values must increase.`, 'e.g. "0/0 0.5/0.6 1/1".');
+  }
+  return points.map(([x, y]) => `${+x.toFixed(4)}/${+y.toFixed(4)}`).join(" ");
 }

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { StudioError } from "@video-studio/core";
-import { type Ticks, type VideoProject, TICKS_PER_SECOND } from "@video-studio/project-schema";
+import { type Ticks, type VideoProject, TICKS_PER_SECOND, snapToFrame } from "@video-studio/project-schema";
 import { projectDuration } from "@video-studio/timeline";
 import { prepareBurnIn } from "./captions.js";
 import { type CompileRange, compileProject } from "./compile.js";
@@ -213,7 +213,9 @@ async function renderCompiled(ffmpeg: Ffmpeg, request: RenderRequest, caps: Ffmp
 /** Render one timeline frame to a PNG/JPEG (no audio). */
 export async function renderFrame(ffmpeg: Ffmpeg, project: VideoProject, at: Ticks, output: string, maxHeight?: number, signal?: AbortSignal): Promise<{ output: string; width: number; height: number }> {
   const frame = Math.round((TICKS_PER_SECOND * project.settings.frameRate.den) / project.settings.frameRate.num);
-  const range = { start: at, end: at + frame };
+  // The frame showing at `at`: a window that starts between two frames can miss both.
+  const start = snapToFrame(at, project.settings.frameRate, "floor");
+  const range = { start, end: start + frame };
   const captions = await prepareBurnIn(ffmpeg, project, range);
   try {
     const compiled = compileProject(project, { video: true, audio: false, range, ...(maxHeight ? { maxHeight } : {}), ...(captions.files.length ? { burnIn: captions.files } : {}) }, ffmpeg);
@@ -221,6 +223,8 @@ export async function renderFrame(ffmpeg: Ffmpeg, project: VideoProject, at: Tic
     if (output.endsWith(".jpg") || output.endsWith(".jpeg")) args.push("-q:v", "2");
     args.push("-update", "1", ffmpeg.outputArg(output));
     await ffmpeg.run(args, { timeoutMs: ffmpeg.config.limits.frameTimeoutMs, ...(signal ? { signal } : {}) });
+    const written = await stat(output).catch(() => undefined);
+    if (!written?.size) throw new StudioError("process_failed", `FFmpeg produced no frame at ${(at / TICKS_PER_SECOND).toFixed(3)} s.`, "Try a time a frame earlier or later, and report this with get_diagnostics.");
     return { output, width: compiled.outputWidth, height: compiled.outputHeight };
   } finally {
     await captions.cleanup();

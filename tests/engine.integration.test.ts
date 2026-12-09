@@ -11,8 +11,12 @@ import { ProjectStore, loadConfig } from "@video-studio/core";
 import { applyPlanOperations, planRemoveSilence } from "@video-studio/edit-planner";
 import {
   Ffmpeg,
+  analyzeAudioQuality,
   buildAsset,
+  colorStats,
   contactSheet,
+  detectBeats,
+  frameRgb,
   detectBlackFrames,
   detectScenes,
   detectSilence,
@@ -22,7 +26,7 @@ import {
   renderProject,
   waveform
 } from "@video-studio/media-engine";
-import { type AnalysisResult, TICKS_PER_SECOND } from "@video-studio/project-schema";
+import { type AnalysisResult, EFFECT_CATALOG, TICKS_PER_SECOND } from "@video-studio/project-schema";
 import { addClip, addTransition, applyEffect, createTrack, projectDuration, randomId } from "@video-studio/timeline";
 
 const S = TICKS_PER_SECOND;
@@ -36,7 +40,7 @@ describe.skipIf(!hasFfmpeg)("media engine (real FFmpeg)", () => {
   let work: string;
 
   beforeAll(() => {
-    if (!existsSync(path.join(fixtures, "talk.mp4"))) {
+    if (!["talk.mp4", "beat.wav", "clipped.wav", "cast.mp4"].every((f) => existsSync(path.join(fixtures, f)))) {
       expect(spawnSync("node", [path.join(root, "scripts", "generate-fixtures.mjs")]).status).toBe(0);
     }
     work = realpathSync(mkdtempSync(path.join(tmpdir(), "vs-int-")));
@@ -133,5 +137,66 @@ describe.skipIf(!hasFfmpeg)("media engine (real FFmpeg)", () => {
     const sheet = await contactSheet(ffmpeg, talk, path.join(work, "sheet.jpg"), { columns: 3, rows: 2, tileHeight: 120 });
     expect(sheet.times).toHaveLength(6);
     expect(statSync(await waveform(ffmpeg, talk, path.join(work, "wave.png"), { width: 800, height: 120 })).size).toBeGreaterThan(500);
+  });
+  it("detects beats and measures audio quality", async () => {
+    const now = new Date().toISOString();
+    const beat = await buildAsset(ffmpeg, path.join(fixtures, "beat.wav"), { id: randomId("asset"), now, maxBytes: 1e12 });
+    const out = await detectBeats(ffmpeg, beat, { minBpm: 50, maxBpm: 220 });
+    expect(out.summary.bpm as number).toBeCloseTo(128, 0);
+    // Beats every 60/128 s from 0, each within 35 ms.
+    const period = 60 / 128;
+    for (const seg of out.segments) {
+      const t = seg.start / S;
+      expect(Math.abs(t - Math.round(t / period) * period)).toBeLessThan(0.035);
+    }
+    expect(out.segments.length).toBeGreaterThan(22);
+
+    const qa = await analyzeAudioQuality(ffmpeg, path.join(fixtures, "clipped.wav"), { sampleRate: 48000, channels: 1, targetLufs: -14, truePeakDb: -1, silenceDb: -50, minSilenceSeconds: 1 });
+    expect(qa.durationSeconds).toBeCloseTo(6, 1);
+    expect(qa.measured.clippedSamples).toBeGreaterThan(1000);
+    expect(qa.measured.noiseFloorDbfs!).toBeLessThan(-38);
+    expect(qa.measured.noiseFloorDbfs!).toBeGreaterThan(-52);
+    const silence = qa.issues.find((i) => i.kind === "silence");
+    expect(silence?.at?.[0]?.start).toBeCloseTo(4.5, 1);
+    expect(qa.issues.find((i) => i.kind === "clipping")?.severity).toBe("error");
+  });
+
+  it("renders every available colour and audio effect", async () => {
+    const caps = await ffmpeg.capabilities();
+    const now = new Date().toISOString();
+    const cast = await buildAsset(ffmpeg, path.join(fixtures, "cast.mp4"), { id: randomId("asset"), now, maxBytes: 1e12 });
+    const talk = await buildAsset(ffmpeg, path.join(fixtures, "talk.mp4"), { id: randomId("asset"), now, maxBytes: 1e12 });
+    const params: Record<string, Record<string, number | string>> = {
+      exposure: { exposure: 0.5 },
+      curves: { preset: "medium_contrast", red: "0/0 0.5/0.55 1/1" },
+      color_balance: { highlights_blue: -0.2 },
+      lift_gamma_gain: { lift: 0.05, gamma_b: 0.9, gain_r: 1.1 },
+      equalizer: { low_gain: -4, mid_gain: 3, high_gain: 2 },
+      low_pass: { frequency: 6000 },
+      limiter: { ceiling: -2 },
+      voice_enhance: { strength: 0.6 },
+      channels: { mode: "swap" },
+      pitch_shift: { semitones: -3 }
+    };
+    const usable = Object.keys(params).filter((id) => EFFECT_CATALOG.find((e) => e.id === id)!.requirements.ffmpegFilters.every((f) => caps.filters.has(f)));
+    const project = await store.create({ name: "Effects", settings: { width: 640, height: 360, frameRate: { num: 30, den: 1 } } });
+    const built = await store.mutate(project.id, "build", (p, tools) => {
+      p.assets.push(cast, talk);
+      const v = createTrack(p, tools.ctx, { kind: "video" });
+      const a = createTrack(p, tools.ctx, { kind: "audio" });
+      const picture = addClip(p, tools, { trackId: v.id, assetId: cast.id, start: 0, duration: 2 * S, audioEnabled: false });
+      const sound = addClip(p, tools, { trackId: a.id, assetId: talk.id, start: 0, duration: 2 * S });
+      for (const id of usable) {
+        const category = EFFECT_CATALOG.find((e) => e.id === id)!.category;
+        applyEffect(p, tools.ctx, category === "video" ? picture.id : sound.id, id, params[id]!);
+      }
+    });
+    const result = await renderProject(ffmpeg, { project: built.project, output: path.join(work, "effects.mp4"), settings: { ...getPreset("youtube_1080p")!.settings, loudness: undefined } as never });
+    expect(result.validation.ok, JSON.stringify(result.validation.checks)).toBe(true);
+    // The grade changed the picture measurably (lift + exposure brighten the flat source).
+    const plain = colorStats(await frameRgb(ffmpeg, path.join(fixtures, "cast.mp4"), 1));
+    const graded = colorStats(await frameRgb(ffmpeg, result.output, 1));
+    expect(graded.luma.mean).toBeGreaterThan(plain.luma.mean + 0.05);
+    expect(usable.length).toBeGreaterThanOrEqual(8);
   });
 });

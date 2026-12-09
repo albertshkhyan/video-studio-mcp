@@ -8,3 +8,5 @@ export * from "./analysis.js";
 export * from "./media.js";
 export * from "./assets.js";
 export * from "./captions.js";
+export * from "./audio-analysis.js";
+export * from "./color.js";

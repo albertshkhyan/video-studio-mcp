@@ -11,6 +11,8 @@ import { registerPrompts } from "./prompts.js";
 import { registerResources } from "./resources.js";
 import { SERVER_NAME, SERVER_VERSION, type Studio, createStudio } from "./studio.js";
 import { analysisTools } from "./tools/analysis.js";
+import { audioTools } from "./tools/audio.js";
+import { colorTools } from "./tools/color.js";
 import { mediaTools } from "./tools/media.js";
 import { planningTools } from "./tools/planning.js";
 import { projectTools } from "./tools/project.js";
@@ -26,7 +28,9 @@ Workflow: create_project -> import_media (absolute paths inside the allowed fold
 - Times are seconds. Timeline times unless a field says source_*. Everything snaps to the project frame rate.
 - Ids come from tool results (proj_, asset_, track_, clip_...). Call get_timeline before editing.
 - Speech (optional local engines): transcribe_audio -> search_transcript / generate_subtitles / remove_fillers; generate_narration + apply_audio_ducking. Transcripts are AI interpretations: proofread before publishing.
-- Automatic edits (remove_silence, remove_fillers, create_edit_plan) only propose a plan. Show it to the user and apply it with apply_edit_plan after approval.
+- Audio: audio_quality_report (asset, timeline mix or file) finds clipping, noise, level problems; enhance_audio / apply_effect fix them. detect_beats + synchronize_to_music cut to music.
+- Colour: analyze_colors measures; apply_color_correction (auto or manual), match_color_grade, apply_lut change; generate_color_scopes and render_before_after show the result. Look at the images before calling a grade good.
+- Automatic edits (remove_silence, remove_fillers, synchronize_to_music, create_edit_plan) only propose a plan. Show it to the user and apply it with apply_edit_plan after approval.
 - Renders and analyses run as jobs; follow them with get_render_status.
 - Analysis results are measurements with provenance; do not present guesses as measurements. Only describe frames you have actually looked at (render_frame, generate_contact_sheet).
 - list_capabilities says what is available on this machine; do not promise planned features.
@@ -35,7 +39,7 @@ Workflow: create_project -> import_media (absolute paths inside the allowed fold
 export function createServerFactory(studio: Studio): () => McpServer {
   return () => {
     const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION }, { instructions: INSTRUCTIONS });
-    for (const module of [projectTools, mediaTools, timelineTools, analysisTools, wordTools, voiceTools, planningTools, renderTools, systemTools]) module(server, studio);
+    for (const module of [projectTools, mediaTools, timelineTools, analysisTools, audioTools, colorTools, wordTools, voiceTools, planningTools, renderTools, systemTools]) module(server, studio);
     registerResources(server, studio);
     registerPrompts(server);
     return server;

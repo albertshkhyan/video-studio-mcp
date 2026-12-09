@@ -50,3 +50,27 @@ make("broll.mp4", [
 // Still image and a music bed.
 make("logo.png", ["-f", "lavfi", "-i", "color=c=0x3366ff:s=640x360:d=1", "-frames:v", "1"]);
 make("music.wav", ["-f", "lavfi", "-i", "sine=f=220:d=12:sample_rate=48000", "-ac", "2"]);
+
+// 12 s drum loop at 128 BPM (beat period 0.46875 s, first beat at 0): decaying
+// 55 Hz kick on the beat, noise hat on the off-beat. For beat detection.
+make("beat.wav", [
+  "-f", "lavfi", "-i",
+  "aevalsrc='0.8*sin(2*PI*55*t)*exp(-25*mod(t,0.46875))+0.12*(2*random(0)-1)*exp(-90*mod(t+0.234375,0.46875))':s=48000:d=12:c=stereo"
+]);
+
+// 6 s voice stand-in for the audio QA report: tone over a noise floor (about
+// -45 dBFS) with a noise-only pause at 1.5-2.5 s, a clipped burst at 3-4 s
+// (amplitude 1.4 saturates in 16-bit PCM), digital silence 4.5-6 s.
+make("clipped.wav", [
+  "-f", "lavfi", "-i",
+  "aevalsrc='if(lt(t,4.5),if(between(t,1.5,2.5),0,if(between(t,3,4),1.4,0.25))*sin(2*PI*330*t)+0.01*(2*random(0)-1),0)':s=48000:d=6",
+  "-c:a", "pcm_s16le"
+]);
+
+// 3 s shot with a flat (log-like: low contrast, muted) and warm look, for
+// colour analysis and correction.
+make("cast.mp4", [
+  "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=3",
+  "-vf", "eq=contrast=0.5:brightness=0.05:saturation=0.45,colorbalance=rs=0.15:rm=0.22:bm=-0.22:bh=-0.15,format=yuv420p",
+  "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-g", "30"
+]);

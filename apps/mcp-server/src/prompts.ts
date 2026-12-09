@@ -141,4 +141,74 @@ Visual review:
 
 Finish with a prioritised fix list; do not change the project without my approval.`)
   );
+
+  server.registerPrompt(
+    "clean_up_audio",
+    {
+      title: "Clean up and level the audio",
+      description: "Measure the audio, fix voice and level problems with effects, and verify with a second measurement.",
+      argsSchema: z.object({
+        project_id: z.string().describe("Project to work on"),
+        target: z.string().optional().describe("Loudness target: youtube (-14 LUFS), podcast (-16) or broadcast (-23)")
+      })
+    },
+    ({ project_id, target }) => {
+      const lufs = target === "broadcast" ? -23 : target === "podcast" ? -16 : -14;
+      return user(`Clean up the audio of project ${project_id} for ${target ?? "youtube"} (${lufs} LUFS, -1 dBTP).
+
+1. get_timeline; note the speech and music tracks.
+2. audio_quality_report with timeline: true, target_lufs ${lufs}. Also run it on each speech asset (asset_id) to separate source problems from mix problems.
+3. Explain the issues in plain words, worst first. Clipping in a source cannot be undone, only softened: say so if found.
+4. Propose fixes and wait for approval: enhance_audio on speech clips (strength by noise floor: about 0.3 if the floor is below -60 dBFS, 0.6 above -50), audio_denoise for steady hiss, high_pass or equalizer for rumble or boxiness, apply_audio_ducking for music under speech, a limiter only if peaks remain.
+5. Apply them, then run audio_quality_report on the timeline again and compare before/after numbers.
+6. Remind me that loudness is normalised at export (render_video loudness settings), and offer render_segment so I can listen. Do not claim it sounds better: only the measurements are known.`);
+    }
+  );
+
+  server.registerPrompt(
+    "color_grade",
+    {
+      title: "Correct and match colour",
+      description: "Measure each shot, correct exposure and casts, match shots to a hero shot, and check every change visually.",
+      argsSchema: z.object({
+        project_id: z.string().describe("Project to work on"),
+        hero_clip_id: z.string().optional().describe("Clip whose look the others should match"),
+        look: z.string().optional().describe("Optional creative look, e.g. a LUT path or 'warm', 'cool', 'high contrast'")
+      })
+    },
+    ({ project_id, hero_clip_id, look }) =>
+      user(`Grade project ${project_id}.
+
+1. get_timeline; list the video clips.
+2. analyze_colors for each clip (clip_id). Summarise exposure, contrast and cast per clip in a table. render_frame one frame of each and say whether the "issues" look intended (night scene, sunset) or wrong; only judge frames you looked at.
+3. ${hero_clip_id ? `Correct the hero clip ${hero_clip_id} first` : "Pick the best-exposed clip as the hero and tell me which"}: apply_color_correction mode auto (strength 0.6–0.8), then render_before_after and look at it.
+4. match_color_grade every other clip of the same scene to the hero (reference_clip_id). Report distance_to_reference before/after; check each with render_before_after.
+5. ${look ? `Apply the look "${look}" last (apply_lut for a LUT file, otherwise apply_color_correction manual or curves), on every clip, with the same settings.` : "Ask whether I want a creative look on top."}
+6. generate_color_scopes on two key frames of the timeline and point out clipped highlights or crushed blacks.
+7. Every change is an undoable effect; list them so I can tune them with update_effect.`)
+  );
+
+  server.registerPrompt(
+    "cut_to_music",
+    {
+      title: "Cut to the beat",
+      description: "Detect the music's beats and move existing cuts onto them through a reviewed plan.",
+      argsSchema: z.object({
+        project_id: z.string().describe("Project to edit"),
+        music_asset_id: z.string().describe("The music asset (already on the timeline)"),
+        feel: z.string().optional().describe("every_beat, half_time or per_bar")
+      })
+    },
+    ({ project_id, music_asset_id, feel }) => {
+      const nth = feel === "per_bar" ? 4 : feel === "half_time" ? 2 : 1;
+      return user(`Cut project ${project_id} to the music asset ${music_asset_id}.
+
+1. get_timeline. The music must be on an audio track and the picture cuts on a video track with back-to-back clips.
+2. detect_beats on ${music_asset_id} with add_markers true, marker_every 4. Report the BPM, tempo confidence and alternative tempos. If confidence is low, warn that the grid may be wrong.
+3. save_project with label "before beat sync".
+4. synchronize_to_music with music_asset_id ${music_asset_id}, every_nth_beat ${nth}, max_shift_seconds 0.25.
+5. Show the plan: how many cuts move, by how much, and which cuts could not be reached. Wait for my approval, then apply_edit_plan.
+6. render_segment over a few cuts so I can watch them; do not claim they are on the beat unless I confirm after watching.`);
+    }
+  );
 }

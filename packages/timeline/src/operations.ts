@@ -719,6 +719,29 @@ export function applyEffect(
   return effect;
 }
 
+/** Change some parameters of an existing effect, or turn it on/off. Unchanged parameters keep their values. */
+export function updateEffect(
+  project: VideoProject,
+  clipId: string,
+  effectId: string,
+  patch: { params?: Record<string, number | string | boolean>; enabled?: boolean }
+): EffectInstance {
+  const { track, clip } = requireClip(project, clipId);
+  assertUnlocked(track);
+  const effect = clip.effects.find((e) => e.id === effectId);
+  if (!effect) throw new TimelineError("not_found", `Effect ${effectId} not found on clip ${clipId}.`, "get_timeline lists effect ids.");
+  if (patch.params) {
+    try {
+      effect.params = normalizeEffectParams(effect.type, { ...(effect.params as Record<string, number | string>), ...patch.params }, ["video", "audio"]);
+    } catch (error) {
+      if (error instanceof EffectValidationError) throw new TimelineError("invalid_argument", error.message, error.hint);
+      throw error;
+    }
+  }
+  if (patch.enabled !== undefined) effect.enabled = patch.enabled;
+  return effect;
+}
+
 export function removeEffect(project: VideoProject, clipId: string, effectId: string): void {
   const { track, clip } = requireClip(project, clipId);
   assertUnlocked(track);
