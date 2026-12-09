@@ -26,7 +26,6 @@ const PLANNED = [
   { feature: "Subtitle translation, speaker diarization", engine: "optional adapters", status: "planned" },
   { feature: "Narration sync to scenes, script import from files", engine: "Piper + edit planner", status: "planned" },
   { feature: "Face / object detection, OCR, semantic search, summaries", engine: "optional local models", status: "planned" },
-  { feature: "Blurry-frame detection", engine: "FFmpeg / OpenCV", status: "planned" },
   { feature: "Highlights, jump cuts, reframing to vertical", engine: "edit planner strategies", status: "planned" },
   { feature: "OpenColorIO colour management (ACES, camera log transforms)", engine: "OCIO (evaluated; no FFmpeg filter in common builds; see docs/color-management.md)", status: "planned" },
   { feature: "Mixing to a target loudness per track, audio-only normalisation tool", engine: "FFmpeg loudnorm", status: "planned" },
@@ -93,6 +92,7 @@ export const systemTools: ToolModule = (server, studio) => {
               { kind: "scenes", tool: "detect_scenes", provenance: "measured" },
               { kind: "frozen_frames", tool: "detect_frozen_frames", provenance: "measured" },
               { kind: "loudness", tool: "analyze_audio", provenance: "measured" },
+              { kind: "blurry_frames", tool: "detect_blurry_frames", provenance: "measured", note: "Scores are measured; what counts as blurry is relative to the asset's sharp parts." },
               { kind: "beats", tool: "detect_beats", provenance: "measured", note: "Tempo and beat grid are estimates from the signal; check on music with tempo changes." }
             ],
             reports: [

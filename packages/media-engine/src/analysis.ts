@@ -195,3 +195,74 @@ export function segmentsToSeconds(segments: readonly AnalysisSegment[]): Array<{
     ...(s.value !== undefined ? { value: Number(s.value.toFixed(3)) } : {})
   }));
 }
+
+/**
+ * Blurry stretches: FFmpeg blurdetect (higher = blurrier) on a 360p, 5 fps
+ * decode. A stretch counts as blurry when its smoothed score is above both an
+ * absolute floor and `ratio` times the asset's own sharp baseline (the 20th
+ * percentile of all samples), for at least `minDurationSeconds`.
+ */
+export async function detectBlurryFrames(
+  ffmpeg: Ffmpeg,
+  asset: Asset,
+  params: { ratio: number; floor: number; minDurationSeconds: number },
+  ctx: RunCtx = {}
+): Promise<AnalysisOutput> {
+  requireStream(asset, "video");
+  const rate = 5;
+  const samples: Array<{ t: number; blur: number }> = [];
+  let pending: number | undefined;
+  await runAnalysis(ffmpeg, asset, "video", `fps=${rate},scale=-2:'min(360,ih)',blurdetect=block_width=32:block_height=32,metadata=mode=print`, ctx, (line) => {
+    const t = /pts_time:\s*([\d.]+)/.exec(line);
+    if (t) pending = num(t[1]);
+    const b = /lavfi\.blur=([\d.]+)/.exec(line);
+    if (b && pending !== undefined) {
+      samples.push({ t: pending, blur: num(b[1]) });
+      pending = undefined;
+    }
+  });
+  if (samples.length === 0) throw new StudioError("process_failed", `blurdetect returned no scores for "${asset.name}".`);
+  // Median of 5 neighbours, so single noisy frames do not count.
+  const smooth = samples.map((_, i) => {
+    const win = samples.slice(Math.max(0, i - 2), i + 3).map((s) => s.blur).sort((a, b) => a - b);
+    return win[Math.floor(win.length / 2)]!;
+  });
+  const sorted = [...smooth].sort((a, b) => a - b);
+  const baseline = sorted[Math.floor(sorted.length * 0.2)]!;
+  const threshold = Math.max(params.floor, baseline * params.ratio);
+  const segments: AnalysisSegment[] = [];
+  let open = -1;
+  for (let i = 0; i <= smooth.length; i++) {
+    const blurry = i < smooth.length && smooth[i]! > threshold;
+    if (blurry && open < 0) open = i;
+    if (!blurry && open >= 0) {
+      const startS = samples[open]!.t;
+      const endS = i < samples.length ? samples[i]!.t : samples[i - 1]!.t + 1 / rate;
+      if (endS - startS >= params.minDurationSeconds) {
+        const mean = smooth.slice(open, i).reduce((a, b) => a + b, 0) / (i - open);
+        segments.push({
+          ...clampSeg(asset, secondsToTicks(startS), secondsToTicks(endS)),
+          confidence: Number(Math.min(1, 0.5 + ((mean - threshold) / threshold) * 2).toFixed(3)),
+          value: Number(mean.toFixed(3)),
+          label: "blurry"
+        });
+      }
+      open = -1;
+    }
+  }
+  return {
+    kind: "blurry_frames",
+    parameters: params,
+    segments,
+    summary: {
+      segmentCount: segments.length,
+      blurrySeconds: Number(ticksToSeconds(segments.reduce((a, s) => a + s.end - s.start, 0)).toFixed(3)),
+      baselineScore: Number(baseline.toFixed(3)),
+      threshold: Number(threshold.toFixed(3)),
+      medianScore: Number(sorted[Math.floor(sorted.length / 2)]!.toFixed(3)),
+      samples: samples.length,
+      note: "blurdetect scores edges (higher = blurrier). Stretches are judged against this asset's own sharp parts, so footage that is soft throughout is only caught by the absolute floor. Shallow depth of field, motion blur and plain backgrounds also raise the score."
+    },
+    tool: { name: "ffmpeg blurdetect", version: await version(ffmpeg) }
+  };
+}

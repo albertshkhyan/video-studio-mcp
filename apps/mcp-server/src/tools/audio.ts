@@ -161,7 +161,7 @@ The numbers are measurements (EBU R128 via FFmpeg ebur128, sample statistics on 
             targets: { integrated_lufs: args.target_lufs, true_peak_dbtp: args.true_peak_db },
             measured: report.measured,
             notes: {
-              noiseFloorDbfs: "Level of the quietest 10% of non-silent 50 ms windows: the background noise if the audio has pauses, otherwise the quietest content.",
+              noiseFloorDbfs: "Median level in pauses (runs of 0.3 s or more at least 15 dB below the typical level, digital silence excluded). Without such pauses noiseFloorReliable is false, the value is just the quietest 10% of the content, and no noise issue is raised.",
               samplePeakDbfs: "Per channel. Clipping counts runs of 3+ samples at full scale; a peak at 0 dBFS alone is not clipping."
             },
             issues: report.issues,

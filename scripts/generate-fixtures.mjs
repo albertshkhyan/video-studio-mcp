@@ -74,3 +74,10 @@ make("cast.mp4", [
   "-vf", "eq=contrast=0.5:brightness=0.05:saturation=0.45,colorbalance=rs=0.15:rm=0.22:bm=-0.22:bh=-0.15,format=yuv420p",
   "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-g", "30"
 ]);
+
+// 4 s shot that goes out of focus from 1.5 to 3 s, for blur detection.
+make("soft.mp4", [
+  "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=4",
+  "-vf", "gblur=sigma=5:enable='between(t,1.5,3)',format=yuv420p",
+  "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-g", "30"
+]);

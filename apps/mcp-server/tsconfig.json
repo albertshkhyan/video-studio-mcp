@@ -34,6 +34,9 @@
     },
     {
       "path": "../../integrations/piper"
+    },
+    {
+      "path": "../../packages/visual-qa"
     }
   ]
 }
