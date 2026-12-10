@@ -127,3 +127,22 @@ describe("curves", () => {
     expect(() => normalizeCurve("master", "0/0 1.5/1")).toThrow(/outside/);
   });
 });
+
+describe("bestWindow", () => {
+  it("moves the window onto concentrated interest and stays centred on flat pictures", async () => {
+    const { bestWindow } = await import("./framing.js");
+    const weights = new Float64Array(100);
+    for (let i = 10; i < 20; i++) weights[i] = 1;
+    const w = bestWindow(weights, 0.3);
+    expect(w.centred).toBe(false);
+    expect(w.share).toBe(1);
+    expect(w.center).toBeGreaterThan(0.12);
+    expect(w.center).toBeLessThan(0.3);
+    const flat = bestWindow(new Float64Array(100).fill(1), 0.3);
+    expect(flat).toMatchObject({ center: 0.5, centred: true });
+    // A small gain is not worth leaving the centre.
+    const slight = new Float64Array(100).fill(1);
+    slight[20] = 4;
+    expect(bestWindow(slight, 0.3, 0.05).centred).toBe(true);
+  });
+});

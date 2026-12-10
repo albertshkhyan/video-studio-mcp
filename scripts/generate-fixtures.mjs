@@ -76,6 +76,23 @@ make("cast.mp4", [
 ]);
 
 // 4 s shot that goes out of focus from 1.5 to 3 s, for blur detection.
+// 6 s wide shot with the subject off-centre: a moving patch on the left for 3 s,
+// then (after a cut to a darker background) on the right. For reframing.
+make("wide.mp4", [
+  "-f", "lavfi", "-i", "color=c=0x808080:s=1280x720:r=30:d=3",
+  "-f", "lavfi", "-i", "color=c=0x203050:s=1280x720:r=30:d=3",
+  "-f", "lavfi", "-i", "testsrc2=s=200x200:r=30:d=6",
+  "-f", "lavfi", "-i", "sine=f=550:d=6:sample_rate=48000",
+  "-filter_complex",
+  "[2:v]split[s1][s2];[s2]trim=start=3,setpts=PTS-STARTPTS[s2b];" +
+    "[0:v][s1]overlay=x=150:y='260+150*sin(2*PI*t)':shortest=1[a];" +
+    "[1:v][s2b]overlay=x=930:y='260+150*sin(2*PI*t)':shortest=1[b];" +
+    "[a][b]concat=n=2:v=1:a=0,format=yuv420p[v]",
+  "-map", "[v]", "-map", "3:a",
+  "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-g", "30",
+  "-c:a", "aac", "-b:a", "128k", "-shortest"
+]);
+
 make("soft.mp4", [
   "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=4",
   "-vf", "gblur=sigma=5:enable='between(t,1.5,3)',format=yuv420p",

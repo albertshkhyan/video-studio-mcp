@@ -26,7 +26,7 @@ const PLANNED = [
   { feature: "Subtitle translation, speaker diarization", engine: "optional adapters", status: "planned" },
   { feature: "Narration sync to scenes, script import from files", engine: "Piper + edit planner", status: "planned" },
   { feature: "Face / object detection, OCR, semantic search, summaries", engine: "optional local models", status: "planned" },
-  { feature: "Reframing horizontal video to vertical", engine: "edit planner + optional vision adapter", status: "planned" },
+  { feature: "Reframing that pans within a shot to follow a moving subject", engine: "keyframed position + optional vision adapter", status: "planned" },
   { feature: "OpenColorIO colour management (ACES, camera log transforms)", engine: "OCIO (evaluated; no FFmpeg filter in common builds; see docs/color-management.md)", status: "planned" },
   { feature: "Mixing to a target loudness per track, audio-only normalisation tool", engine: "FFmpeg loudnorm", status: "planned" },
   { feature: "Proxies, GIF and image-sequence export, OpenTimelineIO", engine: "FFmpeg / OTIO", status: "planned" },

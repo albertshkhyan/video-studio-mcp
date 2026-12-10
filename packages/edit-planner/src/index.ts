@@ -17,6 +17,7 @@ export { PlanError } from "./errors.js";
 export * from "./transcript.js";
 export * from "./beats.js";
 export * from "./selection.js";
+export * from "./reframe.js";
 export { latestAnalysis, pickReferenceTrack, sourceSpans, transcriptReferenceTrack } from "./common.js";
 
 export interface RemoveSilenceParams {

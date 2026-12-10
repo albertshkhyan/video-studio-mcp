@@ -17,6 +17,7 @@ import { mediaTools } from "./tools/media.js";
 import { planningTools } from "./tools/planning.js";
 import { projectTools } from "./tools/project.js";
 import { qaTools } from "./tools/qa.js";
+import { reframeTools } from "./tools/reframe.js";
 import { renderTools } from "./tools/render.js";
 import { systemTools } from "./tools/system.js";
 import { timelineTools } from "./tools/timeline.js";
@@ -41,7 +42,7 @@ Workflow: create_project -> import_media (absolute paths inside the allowed fold
 export function createServerFactory(studio: Studio): () => McpServer {
   return () => {
     const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION }, { instructions: INSTRUCTIONS });
-    for (const module of [projectTools, mediaTools, timelineTools, analysisTools, audioTools, colorTools, wordTools, voiceTools, planningTools, renderTools, qaTools, systemTools]) module(server, studio);
+    for (const module of [projectTools, mediaTools, timelineTools, analysisTools, audioTools, colorTools, wordTools, voiceTools, planningTools, reframeTools, renderTools, qaTools, systemTools]) module(server, studio);
     registerResources(server, studio);
     registerPrompts(server);
     return server;

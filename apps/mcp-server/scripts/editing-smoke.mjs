@@ -17,7 +17,7 @@ import { StdioClientTransport, getDefaultEnvironment } from "@modelcontextprotoc
 
 const root = path.resolve(import.meta.dirname, "../../..");
 const fixtures = path.join(root, "fixtures", "generated");
-for (const f of ["talk.mp4", "broll.mp4", "soft.mp4", "cast.mp4", "beat.wav"]) {
+for (const f of ["talk.mp4", "broll.mp4", "soft.mp4", "cast.mp4", "beat.wav", "wide.mp4", "logo.png"]) {
   if (!existsSync(path.join(fixtures, f))) {
     console.error(`Fixture ${f} missing: run \`npm run fixtures\` first.`);
     process.exit(1);
@@ -184,6 +184,34 @@ try {
   assert.equal(br.markers_added, br.suggestions.length);
   assert.ok(br.suggestions[0].candidates.some((c) => c.asset_id === B["pricing-chart"]));
 
+
+  // --- Reframing: wide.mp4 has its subject on the left for 3 s, then on the right
+  const P4 = (await call("create_project", { name: "Reframe smoke", width: 1280, height: 720, frame_rate: 30 })).data.project_id;
+  const imp4 = (await call("import_media", { project_id: P4, paths: [path.join(fixtures, "wide.mp4"), path.join(fixtures, "logo.png")] })).data.imported;
+  const R1 = (await call("create_track", { project_id: P4, kind: "video", name: "V1" })).data.track.track_id;
+  const R2 = (await call("create_track", { project_id: P4, kind: "video", name: "Logo" })).data.track.track_id;
+  await call("add_clip", { project_id: P4, track_id: R1, asset_id: imp4[0].asset_id, start: 0 });
+  await call("add_clip", { project_id: P4, track_id: R2, asset_id: imp4[1].asset_id, start: 0, duration: 2, transform: { scale: 0.2, offset_x: 500, offset_y: -250 } });
+  const rf = (await job("reframe_video", { project_id: P4, aspect: "9:16" })).result;
+  console.error(`   reframe: ${rf.shots.map((x) => `${x.start}-${x.end}s centre ${x.kept_center} (inside ${x.interest_inside})`).join("; ")}`);
+  assert.deepEqual(rf.canvas, { width: 720, height: 1280 });
+  assert.equal(rf.shots.length, 2, JSON.stringify(rf.shots));
+  assert.ok(Math.abs(rf.shots[0].end - 3) < 0.1);
+  assert.ok(rf.shots[0].kept_center > 0.1 && rf.shots[0].kept_center < 0.3, JSON.stringify(rf.shots[0]));
+  assert.ok(rf.shots[1].kept_center > 0.7 && rf.shots[1].kept_center < 0.9, JSON.stringify(rf.shots[1]));
+  assert.ok(rf.left_as_is?.some((x) => /full-frame/.test(x.reason)), "the logo overlay is left alone");
+  assert.ok(existsSync(rf.crop_map.path));
+  const vertical = (await call("get_timeline", { project_id: rf.project_id })).data;
+  assert.equal(vertical.settings?.width ?? vertical.width, 720, JSON.stringify(vertical).slice(0, 300));
+  const original = (await call("get_timeline", { project_id: P4 })).data;
+  assert.equal(original.settings?.width ?? original.width, 1280, "the source project is unchanged");
+  for (const at of [1.5, 4.5]) {
+    const fr = (await call("render_frame", { project_id: rf.project_id, at, height: 1280, format: "png", include_image: false })).data;
+    assert.equal(fr.width, 720);
+    console.error(`   reframed frame at ${at}s: ${fr.path}`);
+  }
+  const centred = (await job("reframe_video", { project_id: P4, aspect: "1:1", framing: "center" })).result;
+  assert.ok(centred.shots.every((x) => x.offset_x === 0) && centred.canvas.width === 720 && centred.canvas.height === 720);
 
   // --- Transcript-based strategies (optional engines)
   if (speech) {
