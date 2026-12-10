@@ -50,6 +50,8 @@ export class JobManager {
   private readonly running = new Map<JobKind, number>();
   private readonly waiters = new Map<string, Array<(r: JobRecord) => void>>();
   private readonly lastPersist = new Map<string, number>();
+  private readonly lastEmit = new Map<string, number>();
+  private readonly listeners = new Set<(record: JobRecord) => void>();
 
   constructor(
     private readonly dir: string,
@@ -96,6 +98,22 @@ export class JobManager {
     void this.persist(record, true);
     this.pump(kind);
     return { ...record };
+  }
+
+  /** Listen for job changes (queued, started, progress, finished); returns a function that stops listening. */
+  onChange(listener: (record: JobRecord) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private emit(record: JobRecord): void {
+    for (const listener of this.listeners) {
+      try {
+        listener({ ...record });
+      } catch {
+        // A broken listener must not break a job.
+      }
+    }
   }
 
   get(id: string): JobRecord | undefined {
@@ -192,6 +210,11 @@ export class JobManager {
   /** Writes for one job are serialized so an older state never lands last. */
   private persist(record: JobRecord, force: boolean): Promise<void> {
     const now = Date.now();
+    // Listeners hear progress up to four times a second; the file is written at most once a second.
+    if (force || now - (this.lastEmit.get(record.id) ?? 0) >= 250) {
+      this.lastEmit.set(record.id, now);
+      this.emit(record);
+    }
     if (!force && now - (this.lastPersist.get(record.id) ?? 0) < 1000) return Promise.resolve();
     this.lastPersist.set(record.id, now);
     const snapshot = JSON.parse(JSON.stringify(record)) as JobRecord;

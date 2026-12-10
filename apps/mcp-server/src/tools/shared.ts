@@ -1,4 +1,5 @@
 import path from "node:path";
+import { stat } from "node:fs/promises";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { StudioError, ensureDir } from "@video-studio/core";
 import {
@@ -13,11 +14,13 @@ import {
   measureLoudness
 } from "@video-studio/media-engine";
 import type { AnalysisKind, AnalysisResult, Asset, VideoProject } from "@video-studio/project-schema";
-import { randomId, requireAsset } from "@video-studio/timeline";
+import { randomId, requireAsset, sourceFrameSize } from "@video-studio/timeline";
 import type { Studio } from "../studio.js";
 import { protectedPaths, slug, stamp } from "../util.js";
 
-export type ToolModule = (server: McpServer, studio: Studio) => void;
+/** What a tool module needs from a server: only registerTool, so the studio's registry can stand in for it. */
+export type ToolHost = Pick<McpServer, "registerTool">;
+export type ToolModule = (server: ToolHost, studio: Studio) => void;
 
 export const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
 /** Changes the project (undoable) or writes new files; never deletes. */
@@ -155,6 +158,10 @@ export async function runAnalysis(
     case "on_screen_text":
     case "scene_descriptions":
       throw new StudioError("invalid_input", `${kind} comes from an optional AI engine, not a measurement.`, kind === "on_screen_text" ? "Use detect_text." : "Use describe_scenes.");
+    case "motion_track":
+      throw new StudioError("invalid_input", "motion_track needs a region to follow.", "Use track_motion.");
+    case "speakers":
+      throw new StudioError("invalid_input", "Speakers come from an optional AI engine, not a measurement.", "Use detect_speakers.");
   }
   const result: AnalysisResult = {
     id: randomId("analysis"),
@@ -184,6 +191,11 @@ export async function outputPath(
   options: { requested?: string | undefined; overwrite?: boolean; kind: ArtifactKind; baseName: string; extension: string }
 ): Promise<string> {
   if (options.requested) {
+    if (options.extension === "") {
+      // A folder (PNG sequence): never written into an existing path.
+      const target = await studio.guard.writableFile(options.requested, { overwrite: false, protectedPaths: protectedPaths(project), createParent: true, label: "Output folder" });
+      return target;
+    }
     const target = await studio.guard.writableFile(options.requested, { overwrite: options.overwrite ?? false, protectedPaths: protectedPaths(project), createParent: true });
     const ext = path.extname(target).slice(1).toLowerCase();
     if (ext !== options.extension) {
@@ -192,5 +204,26 @@ export async function outputPath(
     return target;
   }
   const dir = await ensureDir(studio.store.artifactDir(project.id, options.kind));
-  return path.join(dir, `${slug(options.baseName)}-${stamp()}-${randomId("f", 6).slice(2)}.${options.extension}`);
+  return path.join(dir, `${slug(options.baseName)}-${stamp()}-${randomId("f", 6).slice(2)}${options.extension ? `.${options.extension}` : ""}`);
+}
+
+/**
+ * Proxies to use for a preview of the given height: only those whose file is
+ * still there and which are about as tall as the preview (a clip that fills
+ * the canvas needs roughly previewHeight rows). Exports never call this.
+ */
+export async function usableProxies(project: VideoProject, previewHeight: number): Promise<{ proxies: Map<string, { path: string; width: number; height: number }>; skipped: string[] }> {
+  const proxies = new Map<string, { path: string; width: number; height: number }>();
+  const skipped: string[] = [];
+  const used = new Set(project.tracks.flatMap((t) => t.clips.filter((c) => c.enabled).map((c) => c.assetId)));
+  for (const a of project.assets) {
+    if (!a.proxy || !used.has(a.id)) continue;
+    const shown = sourceFrameSize(a);
+    const needed = Math.min(shown?.height ?? previewHeight, previewHeight);
+    const ok = await stat(a.proxy.path).then((s) => s.isFile() && s.size > 0, () => false);
+    if (!ok) skipped.push(`${a.name}: proxy file is missing; the original was used`);
+    else if (a.proxy.height < needed * 0.9) skipped.push(`${a.name}: proxy is ${a.proxy.height}p, too small for a ${previewHeight}p preview; the original was used`);
+    else proxies.set(a.id, { path: a.proxy.path, width: a.proxy.width, height: a.proxy.height });
+  }
+  return { proxies, skipped };
 }

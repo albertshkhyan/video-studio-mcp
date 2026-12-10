@@ -1,13 +1,11 @@
-import path from "node:path";
 import * as z from "zod/v4";
-import { StudioError, ensureDir, toStudioError } from "@video-studio/core";
-import { buildAsset } from "@video-studio/media-engine";
-import { requireVoice, synthesize } from "@video-studio/piper";
+import { StudioError, toStudioError } from "@video-studio/core";
+import { requireVoice } from "@video-studio/piper";
 import type { Asset, Ticks, VideoProject } from "@video-studio/project-schema";
-import { type EditTools, addClip, applyDucking, createTrack, randomId, requireTrack, sourceRangeToTimeline } from "@video-studio/timeline";
+import { type EditTools, addClip, applyDucking, createTrack, requireTrack, sourceRangeToTimeline, synchronizeNarration } from "@video-studio/timeline";
 import { engineStatus } from "../engines.js";
-import type { Studio } from "../studio.js";
-import { ExpectedRevision, Seconds, WaitSeconds, checkRevision, jobView, respond, sec, slug, stamp, ticks, waitForJob } from "../util.js";
+import { speak } from "../importing.js";
+import { ExpectedRevision, Seconds, WaitSeconds, checkRevision, jobView, respond, sec, ticks, waitForJob } from "../util.js";
 import { projectHeader } from "../views.js";
 import { ProjectId } from "./project.js";
 import { EDIT, READ_ONLY, type ToolModule } from "./shared.js";
@@ -16,7 +14,7 @@ const NARRATION_NOTE =
   "Narration is synthetic speech from locally configured Piper voice models only. Voice cloning or imitating a real person is not supported. Disclose synthetic voices where platforms require it.";
 
 export const voiceTools: ToolModule = (server, studio) => {
-  const { store, jobs, ffmpeg, config } = studio;
+  const { store, jobs, config } = studio;
 
   server.registerTool(
     "list_voices",
@@ -74,31 +72,10 @@ Then: apply_audio_ducking to lower music under the narration. ${NARRATION_NOTE}`
           "media",
           `Narration (${voice.id}, ${args.segments.length} segment(s))`,
           async (jctx) => {
-            const dir = await ensureDir(store.artifactDir(project.id, "audio"));
-            const now = new Date().toISOString();
             const assets: Asset[] = [];
             for (const [i, seg] of args.segments.entries()) {
               jctx.progress(i / args.segments.length, `Speaking segment ${i + 1} of ${args.segments.length}`);
-              const file = path.join(dir, `narration-${slug(voice.id)}-${stamp()}-${String(i + 1).padStart(3, "0")}-${randomId("f", 6).slice(2)}.wav`);
-              await synthesize(ffmpeg, config.engines.piper, voice.id, seg.text, file, { speed: args.speed, loudnessLufs: args.loudness_lufs, signal: jctx.signal });
-              assets.push(
-                await buildAsset(
-                  ffmpeg,
-                  file,
-                  {
-                    id: randomId("asset"),
-                    now,
-                    name: `Narration ${i + 1}: ${seg.text.slice(0, 60)}`,
-                    maxBytes: config.limits.maxImportBytes,
-                    license: {
-                      spdx: voice.license,
-                      ...(voice.attribution ? { attribution: voice.attribution } : {}),
-                      notes: `Synthetic speech generated locally with Piper voice "${voice.id}" (${path.basename(voice.model)}). The voice model licence applies.`
-                    }
-                  },
-                  jctx.signal
-                )
-              );
+              assets.push(await speak(studio, project.id, voice, seg.text, { index: i, speed: args.speed, loudnessLufs: args.loudness_lufs, signal: jctx.signal }));
             }
             jctx.progress(0.95, "Placing narration");
             // Import first, as its own edit, so the audio is kept even if placement is refused.
@@ -150,6 +127,95 @@ Then: apply_audio_ducking to lower music under the narration. ${NARRATION_NOTE}`
         );
         const record = await waitForJob(jobs, job.id, args.wait_seconds, ctx.mcpReq.signal);
         return { data: jobView(record) };
+      })
+  );
+
+  server.registerTool(
+    "synchronize_narration",
+    {
+      title: "Synchronize narration",
+      description: `Re-time the clips of a narration (audio) track so the n-th clip, in timeline order, starts at the n-th anchor. Works with any narration: generate_narration output, imported voice-over, or recorded speech split into clips.
+
+anchors: "markers" uses the timeline markers (optionally only those whose label contains marker_label); "clip_starts" uses the starts of the clips on a video track (each shot change); "times" uses the given timeline seconds.
+offset_seconds delays every start (0.2-0.5 s after a cut sounds natural). A clip never overlaps the one before: if that one runs long, the clip starts late and the result says by how much. max_speed_up > 1 lets a long clip play faster (pitch kept) to end before the next anchor. Clips beyond the last anchor follow one after another (extra_clips "follow") or stay where they are ("keep").
+Nothing is re-synthesised and every clip keeps its audio; undo reverts it. Example: {track_id: <narration>, anchors: "markers", offset_seconds: 0.3}.`,
+      inputSchema: z.strictObject({
+        project_id: ProjectId,
+        track_id: z.string().min(1).max(64).describe("Narration audio track"),
+        anchors: z.enum(["markers", "clip_starts", "times"]),
+        marker_label: z.string().min(1).max(256).optional().describe("anchors markers: only markers whose label contains this text (case ignored)"),
+        video_track_id: z.string().max(64).optional().describe("anchors clip_starts: the track whose clip starts are the anchors (default: the first video track)"),
+        times: z.array(Seconds("Anchor")).min(1).max(1000).optional().describe("anchors times: timeline seconds"),
+        offset_seconds: z.number().min(-5).max(5).default(0),
+        min_gap_seconds: z.number().min(0).max(10).default(0.2).describe("Pause kept after a clip that runs into the next anchor"),
+        max_speed_up: z.number().min(1).max(1.5).default(1).describe("1 = never change speed; 1.15 allows 15% faster speech"),
+        extra_clips: z.enum(["follow", "keep"]).default("follow"),
+        expected_revision: ExpectedRevision
+      }),
+      annotations: EDIT
+    },
+    async (args) =>
+      respond(async () => {
+        const out = await store.mutate(args.project_id, "Synchronize narration", (draft, tools) => {
+          checkRevision(draft, args.expected_revision);
+          let anchors: Ticks[];
+          let source: string;
+          if (args.anchors === "markers") {
+            const needle = args.marker_label?.toLowerCase();
+            const markers = draft.markers.filter((m) => !needle || m.label.toLowerCase().includes(needle));
+            if (markers.length === 0) {
+              throw new StudioError(
+                "not_found",
+                needle ? `No marker label contains "${args.marker_label}".` : "The timeline has no markers.",
+                "Add markers with add_marker, or use anchors clip_starts or times."
+              );
+            }
+            anchors = markers.map((m) => m.at);
+            source = `${markers.length} marker(s)`;
+          } else if (args.anchors === "clip_starts") {
+            const track = args.video_track_id ? requireTrack(draft, args.video_track_id) : draft.tracks.find((t) => t.kind === "video");
+            if (!track || track.kind !== "video") throw new StudioError("invalid_input", "anchors clip_starts needs a video track.", "Pass video_track_id.");
+            const enabled = track.clips.filter((c) => c.enabled);
+            if (enabled.length === 0) throw new StudioError("not_found", `Video track "${track.name}" has no enabled clips.`);
+            anchors = enabled.map((c) => c.start);
+            source = `starts of ${enabled.length} clip(s) on "${track.name}"`;
+          } else {
+            if (!args.times?.length) throw new StudioError("invalid_input", "anchors times needs times.");
+            anchors = args.times.map((t) => ticks(t));
+            source = `${args.times.length} given time(s)`;
+          }
+          const result = synchronizeNarration(draft, tools, args.track_id, {
+            anchors,
+            offset: ticks(args.offset_seconds),
+            minGap: ticks(args.min_gap_seconds),
+            maxSpeedUp: args.max_speed_up,
+            extraClips: args.extra_clips
+          });
+          return { source, ...result };
+        });
+        const { entries, unusedAnchors, source } = out.result;
+        const late = entries.filter((e) => e.late > 0).length;
+        return {
+          data: {
+            ...projectHeader(out.project),
+            track_id: args.track_id,
+            anchors_from: source,
+            clips: entries.map((e) => ({
+              clip_id: e.clipId,
+              from: sec(e.from),
+              to: sec(e.to),
+              ...(e.anchor !== undefined ? { anchor: sec(e.anchor) } : {}),
+              ...(e.late > 0 ? { late_seconds: sec(e.late) } : {}),
+              ...(e.overrun > 0 ? { runs_past_next_anchor_seconds: sec(e.overrun) } : {}),
+              ...(e.speedUp ? { speed_up: e.speedUp } : {})
+            })),
+            ...(unusedAnchors.length ? { unused_anchors: unusedAnchors.slice(0, 50).map(sec) } : {}),
+            ...(out.warnings.length ? { warnings: out.warnings } : {}),
+            next_step: late
+              ? "Some clips start late: shorten the text of the clip before them, allow max_speed_up, or move anchors. Listen with render_segment; undo reverts."
+              : "Listen with render_segment around the anchors; undo reverts."
+          }
+        };
       })
   );
 

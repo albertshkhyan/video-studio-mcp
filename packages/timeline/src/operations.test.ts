@@ -19,6 +19,7 @@ import {
   slideClip,
   slipClip,
   splitClip,
+  synchronizeNarration,
   trimClip,
   undo,
   updateEffect,
@@ -261,5 +262,62 @@ describe("timeline operations", () => {
     const redone = redo(undone.state, undone.project, at)!;
     expect(redone.project.tracks[0]!.clips[0]!.duration).toBe(2 * S);
     expect(redone.project.revision).toBe(undone.project.revision + 1);
+  });
+});
+
+describe("synchronize narration", () => {
+  /** Audio track with three narration clips of 3s, 5s and 2s laid one after another. */
+  function narration() {
+    const ctx = counterContext();
+    const p = baseProject();
+    p.assets.push(asset("asset_n1n1n1n1", 3, "audio"), asset("asset_n2n2n2n2", 5, "audio"), asset("asset_n3n3n3n3", 2, "audio"));
+    const { project, result } = edit(
+      p,
+      (d, tools) => {
+        const track = createTrack(d, ctx, { kind: "audio", name: "Narration" });
+        const ids = ["asset_n1n1n1n1", "asset_n2n2n2n2", "asset_n3n3n3n3"].reduce<string[]>((acc, id, i) => {
+          const start = i === 0 ? 0 : clipEnd(d.tracks[0]!.clips.find((c) => c.id === acc[i - 1])!);
+          return [...acc, addClip(d, tools, { trackId: track.id, assetId: id, start }).id];
+        }, []);
+        return { trackId: track.id, ids };
+      },
+      ctx
+    );
+    return { project, ...result, ctx };
+  }
+  const base = { offset: 0, minGap: S / 5, maxSpeedUp: 1, extraClips: "follow" as const };
+
+  it("starts each clip at its anchor and reports clips that run late", () => {
+    const n = narration();
+    const out = edit(n.project, (d, tools) => synchronizeNarration(d, tools, n.trackId, { ...base, anchors: [10 * S, 2 * S, 6 * S] }), n.ctx);
+    const [a, b, c] = out.result.entries;
+    expect(a!.to).toBe(2 * S);
+    expect(b!.to).toBe(6 * S); // 2s + 3s + gap ends before 6s
+    // The 5s clip runs to 11s, so the third starts at 11.2s instead of 10s.
+    expect(c!.anchor).toBe(10 * S);
+    expect(c!.to).toBe(Math.round(11.2 * S));
+    expect(c!.late).toBe(Math.round(11.2 * S) - 10 * S);
+    expect(b!.overrun).toBe(1 * S);
+    expect(out.warnings.join(" ")).toMatch(/after their anchor/);
+    expect(n.project.tracks[0]!.clips[0]!.start).toBe(0); // input untouched
+  });
+
+  it("speeds up a long clip within the limit, keeping its source range", () => {
+    const n = narration();
+    const out = edit(n.project, (d, tools) => synchronizeNarration(d, tools, n.trackId, { ...base, maxSpeedUp: 1.3, anchors: [0, 4 * S, Math.round(8.2 * S)] }), n.ctx);
+    const b = out.result.entries[1]!;
+    expect(b.speedUp).toBeCloseTo(1.25, 2);
+    const clip = out.project.tracks[0]!.clips.find((c) => c.id === b.clipId)!;
+    expect(clipEnd(clip)).toBeLessThanOrEqual(8 * S);
+    expect(out.result.entries[2]!.late).toBe(0);
+  });
+
+  it("places clips without an anchor after the previous one and lists unused anchors", () => {
+    const n = narration();
+    const one = edit(n.project, (d, tools) => synchronizeNarration(d, tools, n.trackId, { ...base, anchors: [1 * S] }), n.ctx);
+    expect(one.result.entries.map((e) => e.to)).toEqual([1 * S, Math.round(4.2 * S), Math.round(9.4 * S)]);
+    const many = edit(n.project, (d, tools) => synchronizeNarration(d, tools, n.trackId, { ...base, anchors: [0, 4 * S, 10 * S, 20 * S] }), n.ctx);
+    expect(many.result.unusedAnchors).toEqual([20 * S]);
+    expect(() => edit(n.project, (d, tools) => synchronizeNarration(d, tools, n.trackId, { ...base, anchors: [] }), n.ctx)).toThrow(/No anchors/);
   });
 });

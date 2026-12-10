@@ -1,5 +1,6 @@
 import { statfs } from "node:fs/promises";
 import os from "node:os";
+import path from "node:path";
 import * as z from "zod/v4";
 import { type StudioError, describeConfig, toStudioError } from "@video-studio/core";
 import { CONTAINER_RULES, EXPORT_PRESETS, type FfmpegCapabilities } from "@video-studio/media-engine";
@@ -23,15 +24,14 @@ const CORE_FILTERS: Record<string, string[]> = {
 
 /** Features from the roadmap that are not implemented, stated plainly. */
 const PLANNED = [
-  { feature: "Speaker diarization", engine: "optional adapter", status: "planned" },
-  { feature: "Narration sync to scenes, script import from files", engine: "Piper + edit planner", status: "planned" },
+  { feature: "Narration script import from files, re-synthesising narration to fit a scene", engine: "Piper + edit planner", status: "planned" },
   { feature: "Face / object detection with boxes, embedding-based (semantic) search, video summaries", engine: "optional local models", status: "planned" },
   { feature: "Quality checks of the result by a vision model (subjective review)", engine: "optional local models", status: "planned" },
-  { feature: "Reframing that pans within a shot to follow a moving subject", engine: "keyframed position + optional vision adapter", status: "planned" },
+  { feature: "Continuous speed curves (time remapping) and keyframed masks", engine: "FFmpeg", status: "planned" },
+  { feature: "Object tracking that copes with scale change, rotation and occlusion", engine: "optional OpenCV adapter", status: "planned" },
   { feature: "OpenColorIO colour management (ACES, camera log transforms)", engine: "OCIO (evaluated; no FFmpeg filter in common builds; see docs/color-management.md)", status: "planned" },
   { feature: "Mixing to a target loudness per track, audio-only normalisation tool", engine: "FFmpeg loudnorm", status: "planned" },
-  { feature: "Proxies, GIF and image-sequence export, OpenTimelineIO", engine: "FFmpeg / OTIO", status: "planned" },
-  { feature: "Visual studio (React dashboard)", engine: "apps/studio", status: "planned" }
+  { feature: "OpenTimelineIO nested stacks, image-sequence references and other editors' effects on import", engine: "OTIO", status: "planned" }
 ];
 
 async function caps(studio: Studio): Promise<{ caps?: FfmpegCapabilities; error?: StudioError }> {
@@ -96,10 +96,39 @@ export const systemTools: ToolModule = (server, studio) => {
               { kind: "blurry_frames", tool: "detect_blurry_frames", provenance: "measured", note: "Scores are measured; what counts as blurry is relative to the asset's sharp parts." },
               { kind: "beats", tool: "detect_beats", provenance: "measured", note: "Tempo and beat grid are estimates from the signal; check on music with tempo changes." },
               { kind: "on_screen_text", tool: "detect_text", provenance: "ai_interpretation", needs: "Tesseract (optional, Apache-2.0)" },
-              { kind: "scene_descriptions", tool: "describe_scenes", provenance: "ai_interpretation", needs: "local Ollama with a vision model (optional, off by default)" }
+              { kind: "scene_descriptions", tool: "describe_scenes", provenance: "ai_interpretation", needs: "local Ollama with a vision model (optional, off by default)" },
+              { kind: "motion_track", tool: "track_motion", provenance: "measured", note: "Template matching of a region; stops when the match gets weak. Check the track sheet." },
+              { kind: "speakers", tool: "detect_speakers", provenance: "ai_interpretation", needs: "sherpa-onnx with a segmentation and a speaker-embedding model (optional, configured with their licences)", then: ["rename_speakers", "search_transcript speaker", "generate_subtitles (speaker per cue)"] }
             ],
             search: { tool: "search_video_content", over: ["transcripts", "on_screen_text", "scene_descriptions"], method: "lexical (words), not semantic" },
-            reframing: { tool: "reframe_video", aspects: ["9:16", "4:5", "1:1"], method: "one fixed crop per shot from measured detail and motion; heuristic choice" },
+            reframing: { tool: "reframe_video", aspects: ["9:16", "4:5", "1:1"], method: "a crop per shot from measured detail and motion, fixed or (motion: follow) panning within the shot; heuristic choice" },
+            motion: {
+              keyframes: { tool: "add_keyframe", properties: ["volume", "scale", "offset_x", "offset_y", "opacity"], interpolation: ["linear", "hold", "ease_in", "ease_out", "ease_in_out"] },
+              presets: { tool: "animate_clip", motions: ["zoom_in", "zoom_out", "pan_left", "pan_right", "pan_up", "pan_down"] },
+              speed_ramp: { tool: "speed_ramp", method: "constant-speed steps (2–24), not a continuous curve" },
+              tracking: { tool: "track_motion", method: "normalised cross-correlation template matching; can drive another clip's position" }
+            },
+            interchange: {
+              otio: { export: "export_timeline format otio", import: "import_timeline", schemas: "Timeline.1, Track.1, Clip.1, Gap.1, Transition.1, ExternalReference.1, LinearTimeWarp.1, Marker.2", lossless_round_trip: "via metadata.video_studio" },
+              image_sequences: { tool: "import_image_sequence", formats: ["png", "jpg", "tif", "exr", "dpx", "webp", "bmp", "tga"], storage: "converted once to lossless FFV1 .mkv in the project folder; alpha kept" },
+              transparent_media: "ProRes 4444 and VP9 WebM with alpha are read with their transparency (VP8/VP9 through libvpx)",
+              proxies: { tool: "generate_proxy", used_by: ["render_frame", "render_segment"], never_used_by: "render_video and measurements" }
+            },
+            integrations: {
+              contracts: "docs/integrations.md; JSON Schemas in packages/integration-sdk/schemas",
+              artifact_manifest: { tool: "import_artifacts", format: "video_studio.artifacts v1", producers: "motion-graphics-mcp, Blender, 2D animation tools, or by hand", records: "producer, item id, editable source project (never opened)" },
+              demo_pilot: { tool: "build_demo_project", format: "demo_pilot.submission v1", narration: "spoken per scene with a configured Piper voice, scenes lengthened to fit; captions only without one" },
+              delivery: { tool: "deliver_project", format: "video_studio.delivery v1", contents: ["video (validated)", "srt/vtt", "thumbnail", "otio", "asset manifest"] },
+              external_servers_required: false,
+              cli: "video-studio (apps/cli): the same tools from scripts"
+            },
+            studio: {
+              tool: "open_studio",
+              what: "a local visual editor (apps/studio) in the browser: media library, monitors, multi-track timeline, inspector, effects, mixer, subtitles, history, render queue and an assistant panel",
+              how: "every edit is a call to these same tools; nothing is edited in the browser",
+              requests: { tools: ["get_studio_requests", "respond_to_studio_request"], note: "instructions the user types in the studio's assistant panel" },
+              access: "127.0.0.1 only, with a one-time token in the address"
+            },
             quality: { tool: "run_quality_check", checks: "timeline (gaps, short clips, upscaling, framing, frame rate, speed, gain, transitions, A/V sync, subtitles) and rendered file (export validation, stream lengths, black, frozen and blurry frames, audio)", visual_review: "contact sheet for the agent; the server does not judge the frames" },
             reports: [
               { tool: "audio_quality_report", measures: "clipping, true peak, loudness, noise floor, DC offset, channel balance, silence, level consistency", provenance: "measured; issue thresholds heuristic" },
@@ -120,7 +149,8 @@ export const systemTools: ToolModule = (server, studio) => {
           const engines = await engineStatus(studio);
           data.speech = {
             transcription: { ...engines.transcription, tools: ["transcribe_audio", "get_transcript", "search_transcript", "generate_subtitles", "remove_fillers"], provenance: "ai_interpretation" },
-            narration: { ...engines.narration, tools: ["list_voices", "generate_narration"] },
+            narration: { ...engines.narration, tools: ["list_voices", "generate_narration", "synchronize_narration"] },
+            diarization: { ...engines.diarization, tools: ["detect_speakers", "rename_speakers"], provenance: "ai_interpretation" },
             translation: { tool: "translate_subtitles", needs: "local Ollama with a text model (optional, off by default)", provenance: "ai_interpretation", models: "list_available_models" },
             captions: {
               presets: CAPTION_PRESETS.map((p) => ({ id: p.id, name: p.name, description: p.description })),
@@ -228,6 +258,13 @@ export const systemTools: ToolModule = (server, studio) => {
               license: "GPL-3.0 (piper1-gpl) / MIT (archived rhasspy/piper)",
               bundled: false,
               note: "Run as a separate program, never linked. Each voice model has its own licence, recorded per voice in the config and on every narration asset."
+            },
+            {
+              name: "sherpa-onnx",
+              license: "Apache-2.0",
+              bundled: false,
+              note: "Speaker diarization, run as a separate program. The segmentation and embedding models have their own licences, recorded in the config and on every speakers analysis.",
+              models: [studio.config.engines.diarization.segmentationModel, studio.config.engines.diarization.embeddingModel].filter((m) => m !== undefined).map((m) => ({ file: path.basename(m.path), license: m.license, ...(m.attribution ? { attribution: m.attribution } : {}) }))
             }
           ],
           runtime_dependencies: [

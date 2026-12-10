@@ -228,7 +228,8 @@ export async function renderScopes(ffmpeg: Ffmpeg, image: string, output: string
   const rows = Math.ceil(n / cols);
   const labels = panels.map((_, i) => `[p${i}]`);
   for (let i = n; i < cols * rows; i++) {
-    graph.push(`color=c=black:s=640x360,format=rgb24,trim=end_frame=1[p${i}]`);
+    // A bounded source: endless generators cut by a trim can leave FFmpeg spinning.
+    graph.push(`color=c=black:s=640x360:r=25:d=0.04,format=rgb24,trim=end_frame=1[p${i}]`);
     labels.push(`[p${i}]`);
   }
   const layout = labels.map((_, i) => `${(i % cols) * 640}_${Math.floor(i / cols) * 360}`).join("|");

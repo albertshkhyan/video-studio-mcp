@@ -93,6 +93,18 @@ make("wide.mp4", [
   "-c:a", "aac", "-b:a", "128k", "-shortest"
 ]);
 
+// 6 s, one shot: a 160x120 colour-bar patch travels from the left to the right
+// edge on a textured background. For motion tracking and following reframes.
+make("moving.mp4", [
+  "-f", "lavfi", "-i", "color=c=0x606060:s=1280x720:r=30:d=6",
+  "-f", "lavfi", "-i", "smptebars=s=160x120:r=30:d=6",
+  "-filter_complex",
+  "[0:v]noise=alls=12:allf=p,format=yuv420p[bg];" +
+    "[bg][1:v]overlay=x='60+170*t':y='300+60*sin(PI*t/3)':shortest=1,format=yuv420p[v]",
+  "-map", "[v]",
+  "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-g", "30"
+]);
+
 make("soft.mp4", [
   "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=4",
   "-vf", "gblur=sigma=5:enable='between(t,1.5,3)',format=yuv420p",

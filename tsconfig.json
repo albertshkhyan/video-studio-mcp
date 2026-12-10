@@ -17,6 +17,12 @@
       "path": "packages/media-engine"
     },
     {
+      "path": "packages/exporters"
+    },
+    {
+      "path": "packages/integration-sdk"
+    },
+    {
       "path": "packages/edit-planner"
     },
     {
@@ -38,7 +44,13 @@
       "path": "integrations/ollama"
     },
     {
+      "path": "integrations/sherpa-onnx"
+    },
+    {
       "path": "apps/mcp-server"
+    },
+    {
+      "path": "apps/cli"
     }
   ]
 }

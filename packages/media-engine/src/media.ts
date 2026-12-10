@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { StudioError } from "@video-studio/core";
 import { type Asset, type Ticks, ticksToFfmpegTime, ticksToSeconds } from "@video-studio/project-schema";
-import type { Ffmpeg } from "./ffmpeg.js";
+import { type Ffmpeg, alphaDecoder } from "./ffmpeg.js";
 
 const t = ticksToFfmpegTime;
 
@@ -11,7 +11,7 @@ const t = ticksToFfmpegTime;
 export async function extractFrame(ffmpeg: Ffmpeg, asset: Asset, at: Ticks, output: string, height: number, signal?: AbortSignal): Promise<string> {
   if (!asset.media.hasVideo) throw new StudioError("unsupported", `"${asset.name}" has no picture.`);
   const seek = asset.kind === "image" ? 0 : Math.min(at, Math.max(0, asset.media.durationTicks - 1));
-  const args = ["-y", "-loglevel", "error", ...(asset.kind === "image" ? ["-protocol_whitelist", "file,pipe", "-i", `file:${asset.path}`] : ffmpeg.inputArgs(asset.path, { seek: t(seek) }))];
+  const args = ["-y", "-loglevel", "error", ...(asset.kind === "image" ? ["-protocol_whitelist", "file,pipe", "-i", `file:${asset.path}`] : ffmpeg.inputArgs(asset.path, { seek: t(seek), ...(alphaDecoder(asset) ? { decoder: alphaDecoder(asset)! } : {}) }))];
   args.push("-map", "0:v:0", "-frames:v", "1", "-vf", `scale=-2:'min(${height},ih)'`);
   if (/\.jpe?g$/i.test(output)) args.push("-q:v", "3");
   args.push("-update", "1", ffmpeg.outputArg(output));
@@ -120,4 +120,39 @@ export async function extractAudio(
   args.push(ffmpeg.outputArg(output));
   await ffmpeg.run(args, { timeoutMs: ffmpeg.config.limits.analysisTimeoutMs, ...(signal ? { signal } : {}) });
   return output;
+}
+
+/**
+ * A preview stand-in: same timing (every frame kept, same rate and length),
+ * smaller picture, short GOP for quick seeks. Never used for exports.
+ */
+export async function makeProxy(
+  ffmpeg: Ffmpeg,
+  asset: Asset,
+  output: string,
+  height: number,
+  options: { signal?: AbortSignal; onProgress?: (fraction: number) => void } = {}
+): Promise<{ width: number; height: number }> {
+  const video = asset.media.streams.find((s) => s.type === "video" && !s.isAttachedPicture);
+  if (!video?.width || !video.height || asset.kind !== "video") throw new StudioError("unsupported", `"${asset.name}" is not a moving picture; it needs no proxy.`);
+  if (video.hasAlpha) throw new StudioError("unsupported", `"${asset.name}" has transparency, which an H.264 proxy would lose.`);
+  const h = Math.min(video.height, Math.max(144, Math.round(height / 2) * 2));
+  const quarter = Math.abs(Math.round((video.rotation ?? 0) / 90)) % 2 === 1;
+  const [sw, sh] = quarter ? [video.height, video.width] : [video.width, video.height];
+  const outH = quarter ? Math.max(2, Math.round((h * sh) / sw / 2) * 2) : h;
+  const outW = Math.max(2, Math.round((outH * sw) / sh / 2) * 2);
+  const seconds = ticksToSeconds(asset.media.durationTicks);
+  const args = ["-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1", ...ffmpeg.inputArgs(asset.path), "-map", "0:v:0"];
+  if (asset.media.hasAudio) args.push("-map", "0:a:0", "-c:a", "aac", "-b:a", "128k");
+  args.push("-vf", `scale=${outW}:${outH}:flags=bicubic,format=yuv420p`, "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-g", "15", "-movflags", "+faststart");
+  args.push(ffmpeg.outputArg(output));
+  await ffmpeg.run(args, {
+    timeoutMs: ffmpeg.config.limits.renderTimeoutMs,
+    ...(options.signal ? { signal: options.signal } : {}),
+    onStdoutLine: (line) => {
+      const m = /^out_time_us=(\d+)/.exec(line);
+      if (m && options.onProgress && seconds > 0) options.onProgress(Math.min(0.99, Number(m[1]) / 1e6 / seconds));
+    }
+  });
+  return { width: outW, height: outH };
 }

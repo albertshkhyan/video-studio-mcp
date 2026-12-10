@@ -69,6 +69,10 @@ export function reframePieces(project: VideoProject, analyses: readonly Analysis
         skipped.push({ clipId: clip.id, trackId: track.id, reason: "Not a full-frame picture (scaled, offset or fit none/stretch): kept as it is; check its position on the new canvas." });
         continue;
       }
+      if (clip.keyframes.some((k) => k.property !== "volume")) {
+        skipped.push({ clipId: clip.id, trackId: track.id, reason: "Clip has scale, offset or opacity keyframes: kept as it is." });
+        continue;
+      }
       if (tr.rotation !== 0) {
         skipped.push({ clipId: clip.id, trackId: track.id, reason: "Rotated clip: kept as it is." });
         continue;

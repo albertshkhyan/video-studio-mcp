@@ -46,12 +46,12 @@ Moved to later milestones: OpenColorIO effect (when FFmpeg builds include it), p
 
 Moved to later milestones: crops that pan within a shot (needs keyframed position), face and object detection with boxes, embedding-based semantic search and summaries, speaker diarization, narration synced to scenes, subjective quality review by a vision model.
 
-## 0.5: Studio and interchange
-## 0.5: Studio and interchange
+## 0.5: Studio and interchange (done)
 
-- React studio (`apps/studio`): media library, monitors, multi-track timeline, inspector, plan approval, render queue. It uses the same project store and services; no timeline logic lives in the frontend.
-- OpenTimelineIO import/export, proxies, image sequences, GIF, transparent video export
-- Wipes, slides, zoom transitions, speed ramps, masks and motion tracking
-- Integration contracts for motion-graphics-mcp, Blender renders and Demo Pilot submissions (artifact manifests, not tight coupling)
-- CLI (`apps/cli`) for scripted renders
-- Keyframed position and scale (moving reframes, Ken Burns), speaker diarization, narration synced to scenes
+- Done: visual studio (`apps/studio`, opened with `open_studio` or `video-studio studio`): media library, source and program monitors, multi-track timeline with drag, trim, ripple, roll, slip, slide, snapping, zoom, waveforms and thumbnails, inspector, effects and transitions, colour controls, mixer, subtitle editor, history and snapshots, render queue, and an assistant panel (requests to the agent, plan preview and approval, analysis, transcript search, before/after, activity log). Every edit is a call to the server's own tools; no timeline logic lives in the frontend
+- Done: wipes, slides, pushes, zoom and shape transitions; keyframed scale, position and opacity with easing (Ken Burns, crops that pan within a shot); shape masks; camera shake; stepped speed ramps; motion tracking that can drive another clip
+- Done: OpenTimelineIO export and import (lossless round trip through this studio; other editors' cuts, gaps, speed, dissolves and markers), preview proxies, image-sequence import (alpha kept), GIF, PNG-sequence and transparent (ProRes 4444, VP9 WebM) export, transparent WebM read with its alpha
+- Done: integration contracts (artifact manifests for motion-graphics-mcp, Blender and 2D renders with placement by time or marker; Demo Pilot submissions built into an edited, narrated, captioned project; delivery folders with `delivery.json`), with JSON Schemas and examples
+- Done: CLI (`apps/cli`) for scripted renders, deliveries and any tool call
+- Done: narration synced to scenes (in `build_demo_project`: scenes lengthen to fit the spoken narration) and `synchronize_narration` for any narration track (to markers, shot changes or given times, with optional speed-up within a limit)
+- Done: speaker diarization through an optional sherpa-onnx adapter (`detect_speakers`, `rename_speakers`): speaker turns as AI interpretations, speaker-labelled transcripts, search by speaker, speakers in VTT and ASS captions, model licences recorded and non-commercial licences flagged

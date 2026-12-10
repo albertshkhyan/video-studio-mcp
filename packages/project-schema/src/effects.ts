@@ -444,17 +444,124 @@ export const EFFECT_CATALOG: readonly EffectDefinition[] = [
     performance: "light"
   }),
 
+  available({
+    id: "dip_to_white",
+    name: "Dip to white",
+    category: "transition",
+    description: "Fades the previous clip out to white and this clip in from white, half each.",
+    params: [num("duration", 0.04, 10, 0.5, "Total transition length", "s")],
+    filters: ["fade", "afade"],
+    performance: "light"
+  }),
+  ...(["left", "right", "up", "down"] as const).map((dir) =>
+    available({
+      id: `wipe_${dir}`,
+      name: `Wipe ${dir}`,
+      category: "transition",
+      description: `A straight edge moves ${dir} across the picture, revealing this clip over the previous one. Needs a source handle like a dissolve.`,
+      params: [num("duration", 0.04, 10, 0.5, "Transition length", "s")],
+      filters: ["xfade", "overlay"],
+      performance: "light"
+    })
+  ),
+  ...(["left", "right", "up", "down"] as const).map((dir) =>
+    available({
+      id: `slide_${dir}`,
+      name: `Slide ${dir}`,
+      category: "transition",
+      description: `This clip slides in moving ${dir}, covering the previous clip, which stays still. Needs a source handle.`,
+      params: [num("duration", 0.04, 10, 0.5, "Transition length", "s")],
+      filters: ["xfade", "overlay"],
+      performance: "light"
+    })
+  ),
+  ...(["left", "right", "up", "down"] as const).map((dir) =>
+    available({
+      id: `push_${dir}`,
+      name: `Push ${dir}`,
+      category: "transition",
+      description: `This clip pushes the previous one out of frame; both move ${dir} together (eased). Needs a source handle.`,
+      params: [num("duration", 0.04, 10, 0.5, "Transition length", "s")],
+      filters: ["overlay"],
+      performance: "light"
+    })
+  ),
+  available({
+    id: "zoom",
+    name: "Zoom through",
+    category: "transition",
+    description: "The previous clip zooms in (to 1.4x) while this clip zooms out from 1.4x to its own size and fades in. Needs a source handle.",
+    params: [num("duration", 0.04, 10, 0.5, "Transition length", "s")],
+    filters: ["scale", "fade", "overlay"],
+    performance: "moderate"
+  }),
+  available({
+    id: "circle_open",
+    name: "Circle open",
+    category: "transition",
+    description: "This clip appears in a soft-edged circle growing from the centre. Needs a source handle.",
+    params: [num("duration", 0.04, 10, 0.5, "Transition length", "s")],
+    filters: ["xfade", "overlay"],
+    performance: "light"
+  }),
+  available({
+    id: "circle_close",
+    name: "Circle close",
+    category: "transition",
+    description: "The previous clip shrinks into a soft-edged circle at the centre, revealing this clip around it. Needs a source handle.",
+    params: [num("duration", 0.04, 10, 0.5, "Transition length", "s")],
+    filters: ["xfade", "overlay"],
+    performance: "light"
+  }),
+  available({
+    id: "radial",
+    name: "Radial wipe",
+    category: "transition",
+    description: "A clock-hand wipe around the centre reveals this clip. Needs a source handle.",
+    params: [num("duration", 0.04, 10, 0.5, "Transition length", "s")],
+    filters: ["xfade", "overlay"],
+    performance: "light"
+  }),
+
+  // ---- Motion and masks (video)
+  available({
+    id: "mask",
+    name: "Shape mask",
+    category: "video",
+    description:
+      "Keeps the inside (or the outside) of a rectangle or ellipse of the clip's own picture, with a soft edge; the rest becomes transparent. Position and size are fractions of the clip's picture (0..1), so the mask stays put when the clip is scaled or moved.",
+    params: [
+      choice("shape", ["rectangle", "ellipse"], "rectangle", "Mask shape"),
+      num("x", 0, 1, 0.25, "Left edge as a fraction of the picture width"),
+      num("y", 0, 1, 0.25, "Top edge as a fraction of the picture height"),
+      num("width", 0.01, 1, 0.5, "Width as a fraction of the picture width"),
+      num("height", 0.01, 1, 0.5, "Height as a fraction of the picture height"),
+      num("feather", 0, 0.5, 0.02, "Soft edge as a fraction of the picture's shorter side"),
+      choice("keep", ["inside", "outside"], "inside", "Which part stays visible")
+    ],
+    filters: ["geq", "alphamerge", "alphaextract", "blend", "loop"],
+    performance: "light",
+    notes: "Masks are static. Combine with an offset keyframe on the clip to move picture and mask together."
+  }),
+  available({
+    id: "camera_shake",
+    name: "Camera shake",
+    category: "video",
+    description: "Synthetic handheld shake: the picture drifts by a few pixels in a smooth, irregular pattern (sum of sines, deterministic). With fill=zoom the picture is enlarged just enough to hide the moving edges.",
+    params: [
+      num("amplitude", 1, 120, 12, "Largest displacement", "px"),
+      num("frequency", 0.2, 12, 2, "Main shake frequency", "Hz"),
+      choice("fill", ["zoom", "none"], "zoom", "zoom enlarges the picture so no edge shows; none keeps its size")
+    ],
+    filters: ["overlay", "scale"],
+    performance: "light"
+  }),
+
   // ---- Planned: listed for discoverability, refused when applied
-  planned("wipe", "Wipe", "transition", "Directional wipe between clips.", "Planned: needs xfade-based transition rendering."),
-  planned("slide", "Slide", "transition", "Slides the next clip over the previous one.", "Planned."),
-  planned("zoom_transition", "Zoom transition", "transition", "Zoom-through between clips.", "Planned."),
   planned("glitch", "Glitch", "video", "Digital glitch look.", "Planned."),
   planned("light_leaks", "Light leaks", "video", "Overlaid light-leak footage.", "Planned: requires licensed overlay assets."),
-  planned("camera_shake", "Camera shake", "video", "Synthetic handheld shake.", "Planned."),
   planned("letterbox", "Letterbox", "video", "Cinematic bars.", "Planned (project-level)."),
-  planned("speed_ramp", "Speed ramp", "video", "Variable speed over a clip.", "Planned: use split_clip plus set_clip_speed meanwhile."),
-  planned("background_replacement", "Background replacement", "video", "Segmentation-based background swap.", "Planned: optional MediaPipe/SAM 2 adapter."),
-  planned("motion_tracking", "Motion tracking", "video", "Track a point or object.", "Planned: optional OpenCV adapter.")
+  planned("background_replacement", "Background replacement", "video", "Segmentation-based background swap.", "Planned: optional MediaPipe/SAM 2 adapter.")
 ];
 
 const byId = new Map(EFFECT_CATALOG.map((e) => [e.id, e]));

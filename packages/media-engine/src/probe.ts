@@ -84,7 +84,8 @@ export async function probeMedia(ffmpeg: Ffmpeg, path: string, signal?: AbortSig
       type,
       codec: clip(s.codec_name ?? "unknown", 64),
       variableFrameRate: Boolean(frameRate && baseFrameRate && frameRate.num * baseFrameRate.den !== baseFrameRate.num * frameRate.den),
-      hasAlpha: Boolean(s.pix_fmt && ALPHA_PIX_FMT.test(s.pix_fmt)),
+      // VP9/WebM keeps alpha in a side channel: the decoder reports yuv420p and the stream is tagged alpha_mode=1.
+      hasAlpha: Boolean((s.pix_fmt && ALPHA_PIX_FMT.test(s.pix_fmt)) || s.tags?.alpha_mode === "1" || s.tags?.ALPHA_MODE === "1"),
       isAttachedPicture: s.disposition?.attached_pic === 1
     };
     if (s.profile) stream.profile = clip(s.profile, 64);

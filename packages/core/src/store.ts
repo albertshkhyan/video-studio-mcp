@@ -63,8 +63,15 @@ interface SnapshotRecord {
  * Mutations on one project are serialized, so concurrent tool calls cannot
  * interleave writes.
  */
+/** What changed on disk, for live views (the studio). Carries ids only, never content. */
+export type StoreEvent =
+  | { type: "project"; projectId: string; revision: number }
+  | { type: "project_deleted"; projectId: string }
+  | { type: "plan" | "analysis" | "transcript"; projectId: string; id: string };
+
 export class ProjectStore {
   private readonly cache = new Map<string, VideoProject>();
+  private readonly listeners = new Set<(event: StoreEvent) => void>();
   private readonly histories = new Map<string, HistoryState>();
   private readonly locks = new Map<string, Promise<unknown>>();
 
@@ -73,6 +80,22 @@ export class ProjectStore {
     private readonly historyLimit: number,
     private readonly ctx: EditContext = defaultContext
   ) {}
+
+  /** Listen for changes; returns a function that stops listening. */
+  onChange(listener: (event: StoreEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private emit(event: StoreEvent): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(event);
+      } catch {
+        // A broken listener must not break an edit.
+      }
+    }
+  }
 
   private checkId(id: string, label = "project_id"): string {
     if (!IdSchema.safeParse(id).success) throw new StudioError("invalid_input", `${label} "${id}" is not a valid id.`, "Use an id returned by list_projects.");
@@ -83,7 +106,7 @@ export class ProjectStore {
     return path.join(this.rootDir, this.checkId(id));
   }
 
-  artifactDir(id: string, kind: "renders" | "frames" | "thumbnails" | "waveforms" | "audio" | "subtitles" | "exports"): string {
+  artifactDir(id: string, kind: "renders" | "frames" | "thumbnails" | "waveforms" | "audio" | "subtitles" | "exports" | "proxies" | "media"): string {
     return path.join(this.projectDir(id), kind);
   }
 
@@ -141,6 +164,7 @@ export class ProjectStore {
   private async persist(project: VideoProject): Promise<void> {
     await writeJsonAtomic(path.join(this.projectDir(project.id), "project.json"), project);
     this.cache.set(project.id, project);
+    this.emit({ type: "project", projectId: project.id, revision: project.revision });
   }
 
   private async history(id: string): Promise<HistoryState> {
@@ -277,6 +301,7 @@ export class ProjectStore {
     await rm(dir, { recursive: true, force: true });
     this.cache.delete(id);
     this.histories.delete(id);
+    this.emit({ type: "project_deleted", projectId: id });
   }
 
   // ---- analysis results and edit plans -----------------------------------
@@ -284,6 +309,7 @@ export class ProjectStore {
   async saveAnalysis(result: AnalysisResult): Promise<void> {
     const valid = AnalysisResultSchema.parse(result);
     await writeJsonAtomic(path.join(this.projectDir(valid.projectId), "analysis", `${valid.id}.json`), valid);
+    this.emit({ type: "analysis", projectId: valid.projectId, id: valid.id });
   }
 
   async getAnalysis(projectId: string, analysisId: string): Promise<AnalysisResult> {
@@ -317,6 +343,7 @@ export class ProjectStore {
   async savePlan(plan: EditPlan): Promise<void> {
     const valid = EditPlanSchema.parse(plan);
     await writeJsonAtomic(path.join(this.projectDir(valid.projectId), "plans", `${valid.id}.json`), valid);
+    this.emit({ type: "plan", projectId: valid.projectId, id: valid.id });
   }
 
   // ---- transcripts (speech recognised by a model: ai_interpretation) -----
@@ -324,6 +351,7 @@ export class ProjectStore {
   async saveTranscript(transcript: Transcript): Promise<void> {
     const valid = TranscriptSchema.parse(transcript);
     await writeJsonAtomic(path.join(this.projectDir(valid.projectId), "transcripts", `${valid.id}.json`), valid);
+    this.emit({ type: "transcript", projectId: valid.projectId, id: valid.id });
   }
 
   async getTranscript(projectId: string, transcriptId: string): Promise<Transcript> {

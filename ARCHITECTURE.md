@@ -4,6 +4,8 @@ video-studio-mcp keeps one canonical project per edit and treats every output as
 
 ```
  MCP client ──stdio──▶ apps/mcp-server ──▶ ProjectStore (JSON on disk, undo history)
+ apps/cli ─────stdio──▶ (same server, spawned as a child process)
+ apps/studio ──HTTP on 127.0.0.1──▶ (same server: ToolRegistry, StudioHub, store and job events)
                          │                    ▲
                          │   pure edits       │
                          ├──▶ packages/timeline (operations on VideoProject)
@@ -14,10 +16,13 @@ video-studio-mcp keeps one canonical project per edit and treats every output as
                          │
                          ├──▶ packages/visual-qa (timeline and rendered-file checks, reports)
                          ├──▶ packages/ai-analysis (OCR merging, prompts, answer checks, search)
+                         ├──▶ packages/exporters (OpenTimelineIO in and out)
+                         ├──▶ packages/integration-sdk (artifact, Demo Pilot and delivery contracts)
                          │
                          ├──▶ integrations/whisper   ──▶ whisper-cli  (optional, separate process)
                          ├──▶ integrations/piper     ──▶ piper        (optional, separate process)
                          ├──▶ integrations/tesseract ──▶ tesseract    (optional, separate process)
+                         ├──▶ integrations/sherpa-onnx ─▶ sherpa-onnx-offline-speaker-diarization (optional, separate process)
                          ├──▶ integrations/ollama    ──▶ Ollama HTTP on 127.0.0.1 (optional, off by default)
                          │
                          └──▶ packages/media-engine ──▶ ffmpeg / ffprobe (separate processes)
@@ -35,12 +40,17 @@ video-studio-mcp keeps one canonical project per edit and treats every output as
 | `media-engine` | FFmpeg wrapper, probing, the filter-graph compiler, rendering with encoder selection and fallback, caption burn-in, measured analyses, export validation, frames/contact sheets/waveforms | core, project-schema, subtitle-engine |
 | `edit-planner` | Builds inspectable `EditPlan`s (remove silence, remove words, keep transcript segments, snap to beats, jump cuts, repeated takes, highlights), B-roll suggestions and reframing maths, and applies selected operations | project-schema, timeline |
 | `visual-qa` | Deterministic checks of a timeline and of a rendered file, and the JSON/Markdown report | core, media-engine, project-schema, timeline |
-| `ai-analysis` | Engine-independent AI analysis: merging OCR samples into segments, prompts and checks for model answers, lexical content search | none |
+| `exporters` | OpenTimelineIO: `toOtio` writes a project; `parseOtio` reads an untrusted document (sizes capped, every field checked) and `buildTimeline` turns it into tracks, reporting what has no equivalent. Pure functions; media is resolved by the caller | project-schema, timeline |
+| `integration-sdk` | The file contracts other tools use (artifact manifest, Demo Pilot submission, delivery manifest) as Zod schemas and generated JSON Schemas, plus the pure parts of using them: demo scene planning (lengths, held frames, caption chunks, markers) and placement resolution. Producers can depend on it alone | zod |
+| `ai-analysis` | Engine-independent AI analysis: merging OCR samples into segments, prompts and checks for model answers, lexical content search, assigning speaker turns to transcript words | none |
 | `integrations/tesseract` | Runs Tesseract on extracted frames and parses its TSV into lines with confidence | core |
 | `integrations/ollama` | Minimal client for a local Ollama server: loopback only, size-capped answers, JSON output | core |
 | `integrations/whisper` | Runs whisper.cpp on extracted 16 kHz audio and parses its JSON into transcripts (words, sentences, confidence) | core, media-engine |
+| `integrations/sherpa-onnx` | Runs sherpa-onnx speaker diarization on extracted 16 kHz mono audio and parses its turns (start, end, speaker, confidence) | core, media-engine |
 | `integrations/piper` | Lists configured voices with their licences and synthesises speech with Piper, then sets pace and loudness with FFmpeg | core, media-engine |
 | `apps/mcp-server` | MCP tools, resources and prompts; turns agent input (seconds, snake_case) into engine calls (ticks) | all of the above |
+| `apps/studio` | The visual studio: React 19 views and a Zustand store of server state. Every edit is a tool call; frames, playback, waveforms and thumbnails come from the server. No editing logic | react, react-dom, zustand (Vite to build) |
+| `apps/cli` | The `video-studio` command: spawns the server over stdio and calls its tools, following jobs to the end. No editing logic | @modelcontextprotocol/client, video-studio-mcp |
 
 Modules from the target layout, such as the audio engine and color engine, are added once they have real work to do. They are not created as empty packages.
 
@@ -73,9 +83,11 @@ Automatic editing never changes the timeline directly.
 
 `compileProject` turns a project, or a time range of it, into a single FFmpeg `filter_complex`.
 
-- **Video:** a colour canvas is created. For each clip, the source is seeked with `-ss/-t`, then goes through speed (`setpts`), frame-rate conforming (`fps`), trim, transform (fit, crop, rotate, flip, scale), effects, and alpha fades/opacity. It is then shifted to its timeline position and composited with `overlay` (bottom track first).
+- **Video:** a colour canvas is created. For each clip, the source is seeked with `-ss/-t`, then goes through speed (`setpts`), frame-rate conforming (`fps`), trim, crop/flip/quarter turns, and a scale to an exact size computed by `fittedSize` (the tools use the same function, so the sizes they report are what is drawn). Then come shape masks, effects, alpha fades, the incoming transition, animated scale, opacity, the shift to its timeline position, and `overlay` onto the canvas (bottom track first).
 - **Audio:** each clip is time-stretched with an `atempo` chain, resampled, given volume and keyframe envelopes, effects and fades. It is delayed to its timeline position with sample accuracy and mixed with `amix` (no normalisation). Optional loudness normalisation runs on the master.
-- **Transitions:** dissolves use the source handles of both clips, so no intermediate files are rendered.
+- **Transitions:** every transition except the dips plays the previous clip's source handle under the start of the next clip (the "tail"), and audio crossfades over it. The incoming clip is on top: a dissolve fades its alpha in; wipes, slides, circles and the radial wipe are `xfade` from a fully transparent frame into the clip, which turns xfade's pattern into an alpha reveal; pushes move both clips with eased `overlay` x/y expressions; zoom scales both with `eval=frame`. Dips fade each side to a colour. No intermediate files are rendered.
+- **Animation:** keyframes compile to FFmpeg expressions: scale through `scale` with per-frame evaluation, offsets through `overlay` x/y on the canvas clock, volume through `volume` with `eval=frame`. Interpolation is linear, hold or eased (quadratic in/out, smoothstep in-out). FFmpeg's `colorchannelmixer` cannot take a time expression, so opacity keyframes are sampled per frame into a `sendcmd` script. Camera shake adds two sines per axis to the overlay position. Masks are drawn once with `geq` at the clip's fitted size, looped, and multiplied into the alpha channel.
+- **Speed ramps** are a run of constant-speed clips (`speed_ramp`), not a continuous time curve, so every piece stays an ordinary editable clip.
 
 `renderProject` writes to a `.partial` file and renames it when finished. It picks VideoToolbox (or another hardware encoder) when available and retries on the CPU if that fails. It tags colour metadata and validates the result with ffprobe (codec, size, frame rate, constant frame rate, duration, audio).
 
@@ -92,7 +104,43 @@ Automatic editing never changes the timeline directly.
 2. Three times per shot are decoded to 160-pixel-wide greyscale pairs 0.2 s apart. Per column, detail (gradient energy) and motion (frame difference above a noise threshold) are summed, with motion weighted more when present.
 3. The crop window with the most of that weight wins, re-centred on what it holds; if leaving the centre gains less than `min_gain`, the crop stays centred.
 4. The crop becomes `fit: cover` plus `offsetX`, clamped so the picture always covers the canvas. Clips are split at the shot boundaries.
-Overlays (scaled or offset clips), rotated and locked clips are listed and left alone. A crop map (source frames with the kept window outlined) is returned for review. Crops do not pan within a shot.
+Overlays (scaled or offset clips), rotated, animated and locked clips are listed and left alone. A crop map (source frames with the kept window outlined) is returned for review.
+
+With `motion: "follow"` the interest is measured every `follow_interval` seconds of each shot, smoothed, limited to 0.3 of the width per second, and written as eased `offset_x` keyframes (simplified to within 4 px). A shot whose interest moves less than 4 % of the width keeps one crop.
+
+## Motion tracking
+
+`track_motion` converts the box the agent gives in canvas pixels to source pixels through the clip's transform (`canvasToSource`), decodes the clip's source range to greyscale at a size where the box is about 40 pixels across, and follows it forward and backward from the given time. Each frame is searched around the last position by normalised cross-correlation, refined to sub-pixel with a parabola fit, and the template adapts slowly while the match is above 0.8. Below `min_confidence` it stops and reports where, instead of guessing. The samples are stored as a `motion_track` analysis (boxes in source pixels; measured). An attached clip gets `offset_x`/`offset_y` keyframes from the tracked centre mapped back to the canvas (`sourceToCanvas`), simplified to within 0.75 px.
+
+## Interchange
+
+**OpenTimelineIO.** `export_timeline` with `otio` writes Timeline.1 / Stack.1 / Track.1 / Clip.1 / Gap.1 / Transition.1 / ExternalReference.1 / LinearTimeWarp.1 / Marker.2, the versions every OTIO release reads (newer releases upgrade them on load; checked with OpenTimelineIO 0.18.1). Times are written at the timeline rate, source in-points at the media's rate, at full double precision so they read back to the same tick. The model's transitions start at the cut and play the outgoing clip's tail, so they are written with `in_offset` 0 and `out_offset` = duration; dips straddle the cut (half each side). Sound of clips on video tracks is also written as an audio track, as other editors expect; on re-import that copy is recognised and skipped. Everything OTIO has no field for travels in `metadata.video_studio` (whole clips, track flags and order, project settings, subtitle tracks), so a round trip is lossless.
+
+`import_timeline` always makes a new project. Media URLs become paths (relative ones against the .otio file's folder; other schemes are refused, as network access is off), go through the path guard and are probed like `import_media`. A dissolve with an `in_offset` is turned into this model by moving the cut earlier by that amount, which keeps the blend in the same place; when the incoming clip has no media for that, the transition is shortened and the warning says by how much. Nested stacks, reverse or freeze speeds, other editors' effects, unknown transitions and unusable media become gaps or are left out, each with a warning; nothing is approximated. Video clips from other editors carry picture only, because those editors put sound on audio tracks.
+
+**Image sequences.** `import_image_sequence` takes the first frame, counts the following numbers in the same folder (each through the path guard, no links out of the folder) and stops at the first missing one, reporting a gap if later frames exist. FFmpeg reads them with the image2 demuxer from an exact pattern in which every literal `%` is escaped, then writes a lossless FFV1 Matroska file in the project folder, keeping alpha. The asset records where it came from (`derivedFrom`).
+
+**Proxies.** `generate_proxy` writes H.264 copies at a chosen height with every frame kept and the same length and audio, so timings match. `render_frame` and `render_segment` read a proxy when its file exists and it is at least about as tall as the preview; crops are scaled to the proxy's size. `render_video` and every measurement read the originals. Relinking drops the proxy; assets with transparency get none, as H.264 would lose it.
+
+**Transparency.** With `alpha` set (ProRes 4444 in MOV/MKV, VP9 in WebM/MKV, PNG sequences) the canvas starts transparent and stays so wherever no clip covers it. FFmpeg's own VP8/VP9 decoders drop WebM alpha, so assets whose probe reports alpha (`alpha_mode`) are decoded with libvpx. GIFs use a two-pass palette (`palettegen` on frame differences, `paletteuse` with Bayer dithering) at rates GIF can time exactly.
+
+## Integrations
+
+Specialised tools (motion graphics, Blender, 2D animation, Demo Pilot) stay separate programs. They exchange files described by versioned JSON contracts in `packages/integration-sdk`; the full reference is [docs/integrations.md](docs/integrations.md). Video Studio never calls them, and nothing in the core needs them.
+
+- **`import_artifacts`** reads an artifact manifest (size-capped, schema-checked), imports each item like `import_media` or `import_image_sequence` with its licence and an `origin` (producer, item id, role, the editable source project), and optionally places it. A placement anchors to seconds or to a timeline marker, so a graphic follows an edit point; the default track depends on the role. Failures are per item.
+- **`build_demo_project`** turns a Demo Pilot submission into a new project in one job. `planDemo` (pure) decides scenes from the storyboard, else feature ranges, else whole media; narration is spoken first (Piper, if a licensed voice is configured) so each scene can be lengthened to fit it, with a held last frame for recordings. One `mutate` then builds the Demo, Narration, Captions and Titles tracks, transitions, markers for features and interactions, and the motion graphics, so the build is one undo step.
+- **`deliver_project`** renders, validates with ffprobe, writes SRT/VTT, a thumbnail and the OTIO timeline into a new folder, and lists everything in `delivery.json`, itself checked against `DeliveryManifestSchema` before it is written.
+
+## Studio
+
+The studio is a second way into the same tools, not a second editor.
+
+- **One set of tools.** `createServerFactory` registers every tool module on each MCP connection through `instrumented`, which logs each call to the `StudioHub` as `agent`. `DashboardController` builds a `ToolRegistry` from the same modules: it records each tool's input schema and handler instead of serving MCP, and `call()` validates the input with that schema and runs the handler, logging the call as `studio`. The validation, path checks, revision checks, undo history and job handling are the tools' own.
+- **Events.** `ProjectStore` and `JobManager` emit change events (project revisions, plans, analyses, transcripts, job progress at most every 250 ms). The HTTP server forwards them, with the hub's activity and requests, as Server-Sent Events. The browser refetches what changed, so agent edits show up within a moment and concurrent edits fail with a revision conflict instead of overwriting each other.
+- **Frontend.** The store holds server views (`get_timeline`, `list_assets`, `get_project_status`) and UI state only: selection, playhead, zoom, open panels. A drag in the timeline is turned into one tool call (`move_clip`, `trim_clip` with its mode, `add_clip`) on release, with `expected_revision`. The program monitor shows `render_frame` stills and plays `render_segment` chunks; the source monitor plays the original or its proxy through `/api/file`.
+- **Requests.** Text typed in the assistant panel is stored in `dataDir/studio/requests.json` (control characters stripped, 4000 characters at most). The agent reads it with `get_studio_requests`, treating it as the user's words, and answers with `respond_to_studio_request`.
+- **HTTP.** `node:http` on 127.0.0.1, started by `open_studio`. The security checks are listed in [SECURITY.md](SECURITY.md).
 
 ## Quality checks
 
@@ -156,6 +204,8 @@ It then turns the numbers into issues with severities and suggestions. For the t
 - **Captions** are ordinary cues on a subtitle track, with optional per-word timings and a `captionStyle`. `wordsToCues` breaks captions at sentence ends, pauses, the preset's line length and maximum duration, and balances two-line wrapping. Ripple edits move cues and their words, and drop words that were cut, so captions stay in sync without regenerating them.
 - **Burn-in:** for tracks with `burnIn`, the renderer writes one ASS file per track (sized to the project, cues windowed to the render range) and adds FFmpeg's `ass` filter after compositing. Cue text is escaped so ASS override tags in transcripts cannot take effect. Without libass the render stops with a clear error instead of silently dropping captions.
 - **Narration:** Piper reads text on stdin and writes a WAV file. FFmpeg then sets the pace (`atempo`, pitch kept) and loudness, and the result is imported as an asset with the voice licence recorded. Ducking writes ordinary volume keyframes, which stay editable.
+- **Narration timing:** `synchronizeNarration` (timeline package, pure) re-lays a narration track so the n-th clip starts at the n-th anchor (markers, the clip starts of a video track, or given times). Clips never overlap: one that would start inside the previous clip starts late, and the result says by how much. A long clip can be sped up (pitch kept) within a stated limit to end before the next anchor. Clips keep their source ranges, so it is one undoable edit and works for any narration, synthetic or recorded.
+- **Speakers** (`detect_speakers`): sherpa-onnx runs pyannote segmentation and a speaker-embedding model on a server-extracted 16 kHz mono WAV, then clusters the embeddings into speakers (a given count, or a distance threshold). The turns are stored as an analysis of kind `speakers` with `provenance: "ai_interpretation"` and labels `speaker_01`, `speaker_02`… `assignSpeakers` (ai-analysis, pure) gives each transcript word the speaker whose turn overlaps it most (nearest turn within 0.5 s otherwise) and splits segments where the speaker changes; the transcript records which analysis labelled it. `rename_speakers` changes labels in the analysis and in the transcripts it labelled. Captions break at speaker changes and carry the speaker into VTT voice tags (`<v Name>`) and the ASS `Name` field, which is stripped of commas, braces and backslashes.
 
 ## Jobs
 

@@ -1,6 +1,11 @@
-export type Container = "mp4" | "mov" | "mkv" | "webm" | "wav" | "mp3";
-export type VideoCodec = "h264" | "hevc" | "prores" | "vp9" | "av1";
-export type AudioCodec = "aac" | "opus" | "pcm_s16le" | "mp3";
+/** png: a numbered PNG sequence written into a folder. */
+export type Container = "mp4" | "mov" | "mkv" | "webm" | "wav" | "mp3" | "gif" | "png";
+export type VideoCodec = "h264" | "hevc" | "prores" | "vp9" | "av1" | "gif" | "png";
+/** none: no audio stream. */
+export type AudioCodec = "aac" | "opus" | "pcm_s16le" | "mp3" | "none";
+
+/** Frame rates a GIF can hold exactly (its frame delays are whole hundredths of a second). */
+export const GIF_FRAME_RATES = [10, 12.5, 20, 25, 50] as const;
 
 export interface ExportSettings {
   container: Container;
@@ -18,6 +23,12 @@ export interface ExportSettings {
   loudness?: { integratedLufs: number; truePeakDb: number; lra: number };
   /** "auto": hardware encoder when available, with automatic CPU fallback. */
   hardware: "auto" | "off";
+  /** Keep transparency: the canvas starts transparent (ProRes 4444, VP9 with alpha, PNG). */
+  alpha?: boolean;
+  /** Output frame rate for GIF (one of GIF_FRAME_RATES); other formats use the project rate. */
+  frameRate?: number;
+  /** GIF palette size, 2–256. */
+  colors?: number;
 }
 
 export interface ExportPreset {
@@ -117,6 +128,34 @@ export const EXPORT_PRESETS: readonly ExportPreset[] = [
     settings: { container: "webm", videoCodec: "vp9", audioCodec: "opus", quality: 32, audioBitrateKbps: 160, hardware: "off" }
   },
   {
+    id: "transparent_prores",
+    name: "ProRes 4444 with alpha",
+    description: "MOV with a transparent background (titles, lower thirds, overlays for other editors). Uncovered canvas is transparent.",
+    canvas: { width: 1920, height: 1080, aspect: "16:9" },
+    settings: { container: "mov", videoCodec: "prores", audioCodec: "pcm_s16le", quality: 10, audioBitrateKbps: 1536, hardware: "off", alpha: true }
+  },
+  {
+    id: "transparent_webm",
+    name: "WebM VP9 with alpha",
+    description: "WebM with a transparent background, for web overlays.",
+    canvas: { width: 1920, height: 1080, aspect: "16:9" },
+    settings: { container: "webm", videoCodec: "vp9", audioCodec: "opus", quality: 30, audioBitrateKbps: 128, hardware: "off", alpha: true }
+  },
+  {
+    id: "png_sequence",
+    name: "PNG sequence",
+    description: "One PNG per frame in a folder (frame_000001.png…), with transparency where the canvas is uncovered. No audio.",
+    canvas: { width: 1920, height: 1080, aspect: "16:9" },
+    settings: { container: "png", videoCodec: "png", audioCodec: "none", quality: 0, audioBitrateKbps: 0, hardware: "off", alpha: true }
+  },
+  {
+    id: "gif",
+    name: "Animated GIF",
+    description: "Looping GIF, 480 px wide by default, 20 fps, optimised 256-colour palette. No audio. Keep it short: GIFs get large fast.",
+    canvas: { width: 480, height: 270, aspect: "any" },
+    settings: { container: "gif", videoCodec: "gif", audioCodec: "none", quality: 0, audioBitrateKbps: 0, hardware: "off", frameRate: 20, colors: 256 }
+  },
+  {
     id: "audio_wav",
     name: "WAV (audio only)",
     description: "16-bit PCM WAV of the mix.",
@@ -137,11 +176,14 @@ export function getPreset(id: string): ExportPreset | undefined {
 }
 
 /** Which video/audio codecs each container accepts in this engine. */
-export const CONTAINER_RULES: Record<Container, { video: VideoCodec[]; audio: AudioCodec[]; extension: string }> = {
-  mp4: { video: ["h264", "hevc", "av1"], audio: ["aac", "mp3"], extension: "mp4" },
-  mov: { video: ["h264", "hevc", "prores"], audio: ["aac", "pcm_s16le"], extension: "mov" },
-  mkv: { video: ["h264", "hevc", "vp9", "av1", "prores"], audio: ["aac", "opus", "pcm_s16le", "mp3"], extension: "mkv" },
-  webm: { video: ["vp9", "av1"], audio: ["opus"], extension: "webm" },
-  wav: { video: [], audio: ["pcm_s16le"], extension: "wav" },
-  mp3: { video: [], audio: ["mp3"], extension: "mp3" }
+export const CONTAINER_RULES: Record<Container, { video: VideoCodec[]; audio: AudioCodec[]; extension: string; alpha: VideoCodec[] }> = {
+  mp4: { video: ["h264", "hevc", "av1"], audio: ["aac", "mp3", "none"], extension: "mp4", alpha: [] },
+  mov: { video: ["h264", "hevc", "prores"], audio: ["aac", "pcm_s16le", "none"], extension: "mov", alpha: ["prores"] },
+  mkv: { video: ["h264", "hevc", "vp9", "av1", "prores"], audio: ["aac", "opus", "pcm_s16le", "mp3", "none"], extension: "mkv", alpha: ["prores", "vp9"] },
+  webm: { video: ["vp9", "av1"], audio: ["opus", "none"], extension: "webm", alpha: ["vp9"] },
+  wav: { video: [], audio: ["pcm_s16le"], extension: "wav", alpha: [] },
+  mp3: { video: [], audio: ["mp3"], extension: "mp3", alpha: [] },
+  gif: { video: ["gif"], audio: ["none"], extension: "gif", alpha: [] },
+  /** A folder of numbered PNG files. */
+  png: { video: ["png"], audio: ["none"], extension: "", alpha: ["png"] }
 };

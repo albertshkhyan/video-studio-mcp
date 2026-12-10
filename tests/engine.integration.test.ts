@@ -14,6 +14,7 @@ import {
   analyzeAudioQuality,
   buildAsset,
   colorStats,
+  compileProject,
   contactSheet,
   detectBeats,
   frameRgb,
@@ -100,6 +101,18 @@ describe.skipIf(!hasFfmpeg)("media engine (real FFmpeg)", () => {
     });
     expect(built.warnings).toEqual([]);
     expect(projectDuration(built.project)).toBe(8 * S);
+
+    // Every generated source and pad in the graph has a length. Endless ones cut by a
+    // later trim intermittently left FFmpeg 9 spinning at 100% CPU after the end.
+    const silent = { ...built.project, tracks: built.project.tracks.filter((tr) => tr.kind !== "audio").map((tr) => ({ ...tr, muted: true })) };
+    for (const project of [built.project, silent]) {
+      const graph = compileProject(project, { video: true, audio: true }, ffmpeg).filterComplex;
+      const unbounded = graph
+        .split(/[;,\n]/)
+        .map((f) => f.replace(/^(\[[^\]]*\])+/, "").trim())
+        .filter((f) => /^(apad|anullsrc|aevalsrc|sine|color|testsrc\d?|nullsrc)\b/.test(f) && !/(^|:|=)(d|duration|whole_dur|pad_dur|whole_len|pad_len)=/.test(f.replace(/^\w+=?/, ":")));
+      expect(unbounded, graph).toEqual([]);
+    }
 
     // Full render with validation
     const out = path.join(work, "cut.mp4");

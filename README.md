@@ -2,14 +2,14 @@
 
 A local-first [Model Context Protocol](https://modelcontextprotocol.io) server that lets AI agents (Claude Code, Cursor, Codex and other MCP clients) edit, analyse and export video with FFmpeg.
 
-The agent works on a saved, editable project, not on files. It imports media, builds a multi-track timeline, trims and arranges clips, adds effects and transitions, and runs measured analyses (silence, scene cuts, black or frozen frames, loudness). With the optional local speech engines it also transcribes speech, edits by what is said, generates styled captions and adds narration. Automatic edits are proposed as plans that a person can review before they are applied. The agent can also look at rendered frames, and every export is checked with ffprobe.
+The agent works on a saved, editable project, not on files. It imports media, builds a multi-track timeline, trims and arranges clips, adds effects and transitions, and runs measured analyses (silence, scene cuts, black or frozen frames, loudness). With the optional local speech engines it also transcribes speech, tells speakers apart, edits by what is said, generates styled captions and adds narration timed to the picture. Automatic edits are proposed as plans that a person can review before they are applied. The agent can also look at rendered frames, and every export is checked with ffprobe.
 
 - **Non-destructive:** source media is never modified or overwritten. Every edit is undoable.
 - **Local and free:** no accounts, no paid APIs, no network access. FFmpeg does the work.
 - **Frame-accurate:** time is stored as integer ticks (705,600,000 per second), so NTSC rates such as 29.97 stay exact.
 - **Honest capabilities:** effects that are not implemented are refused, never approximated. `list_capabilities` reports what this machine supports.
 
-> **Status: 0.4 ("Smarter editing").** The core editing, analysis, planning and export pipeline works end to end, with transcription, captions and narration (0.2) and the audio and colour studio (0.3). 0.4 adds quality checks with machine- and human-readable reports, blur detection, jump cuts, repeated-take removal, highlight and short-form cut-downs in several lengths, B-roll suggestions, reframing to vertical, and optional local AI analysis: OCR, scene descriptions, subtitle translation and content search. The visual studio is on the [roadmap](ROADMAP.md).
+> **Status: 0.5 ("Studio and interchange").** The core editing, analysis, planning and export pipeline works end to end, with transcription, captions and narration (0.2), the audio and colour studio (0.3), and quality checks, smarter automatic edits and optional local AI analysis (0.4), and 0.5 adds a visual studio in the browser, OpenTimelineIO import and export, proxies, transparent and image-sequence media, integration contracts, a command line, and optional speaker diarization with narration timing. See the [roadmap](ROADMAP.md).
 
 ## Requirements
 
@@ -21,6 +21,7 @@ Optional, each enabling more tools (`list_capabilities` section `speech` shows w
 - **Burned-in captions:** an FFmpeg built with libass. Homebrew's plain `ffmpeg` lacks it; `brew install ffmpeg-full` has it (point `ffmpegPath`/`ffprobePath` at `/opt/homebrew/opt/ffmpeg-full/bin/`). Without it, captions still export as SRT, VTT and ASS.
 - **Transcription:** [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (`brew install whisper-cpp`) and a ggml model, e.g. `ggml-base.en.bin` or `ggml-small.bin`.
 - **Narration:** [Piper](https://github.com/OHF-Voice/piper1-gpl) (`pip install piper-tts`) and voice models (`.onnx` + `.onnx.json`). Check each voice's licence on its model card and record it in the config.
+- **Speaker diarization (who speaks when):** [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0). Download a prebuilt release archive for your platform and use its `bin/sherpa-onnx-offline-speaker-diarization`, plus two models: [pyannote segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0) (MIT) and a speaker-embedding model such as WeSpeaker ResNet34 trained on VoxCeleb (CC-BY-4.0; give attribution). Record each model's licence in the config. Avoid models whose licence is non-commercial (for example reverb-diarization); the server warns when a recorded licence says so.
 - **On-screen text (OCR):** [Tesseract](https://github.com/tesseract-ocr/tesseract) (`brew install tesseract`, Apache-2.0).
 - **Scene descriptions and subtitle translation:** [Ollama](https://github.com/ollama/ollama) (MIT) running locally, with a vision model and a text model you choose. Off by default; turn it on in the config and record each model's licence. Model licences differ: Qwen3 models are Apache-2.0, Gemma models use the Gemma Terms of Use, which restrict some uses. Frames and text are only sent to a loopback address.
 
@@ -40,11 +41,16 @@ Check that everything works (this generates small test clips with FFmpeg, then d
 npm test             # unit + engine integration tests
 npm run fixtures     # generate test media into fixtures/generated
 npm run smoke        # build, start the server over stdio, run 53 tool calls
-npm run smoke:speech # transcription, filler cuts, captions (with burn-in), narration, ducking
+npm run smoke:speech # transcription, filler cuts, captions (with burn-in), narration, narration timing, ducking
+npm run smoke:speakers # speaker diarization, renaming, speaker-labelled transcripts and captions
 npm run smoke:audio-color # beats and cutting to music, audio QA, audio effects, colour correction, matching, scopes
+npm run smoke:editing # quality checks, plan strategies, reframing, optional OCR and local models
+npm run smoke:motion  # transitions, keyframes, masks, Ken Burns, speed ramps, tracking, following reframes (frames are measured)
+npm run smoke:interchange # GIF, PNG sequence and transparent exports, proxies, image sequences, OpenTimelineIO round trip
+npm run smoke:integrations # artifact manifests, a Demo Pilot submission built and delivered, the CLI
 ```
 
-`smoke:speech` needs whisper.cpp with a model and macOS `say` (to make a speech clip); it skips otherwise. Piper is replaced by a stub there, so it checks the narration contract, not voice quality.
+`smoke:speech` needs whisper.cpp with a model and macOS `say` (to make a speech clip); it skips otherwise. Piper is replaced by a stub there, so it checks the narration contract, not voice quality. `smoke:speakers` uses the real sherpa-onnx engine when `VIDEO_STUDIO_DIARIZATION`, `VIDEO_STUDIO_DIARIZATION_SEGMENTATION` and `VIDEO_STUDIO_DIARIZATION_EMBEDDING` (or `engines.diarization` in the local config) are set, and a stub with the same command-line contract otherwise.
 
 ## Connect an MCP client
 
@@ -88,9 +94,14 @@ Environment variables override individual settings.
 | `engines.whisper.language` / `.threads` | | `auto` / `4` | Default spoken language and CPU threads |
 | `engines.piper.path` | `VIDEO_STUDIO_PIPER` | `piper` | Piper binary |
 | `engines.piper.voices` | | `[]` | `{ id, model, license, attribution?, language? }` per voice; the licence is recorded on every narration asset |
+| `engines.diarization.path` | `VIDEO_STUDIO_DIARIZATION` | `sherpa-onnx-offline-speaker-diarization` | sherpa-onnx diarization binary |
+| `engines.diarization.segmentationModel` / `.embeddingModel` | | none | `{ path, license, attribution? }` each; `detect_speakers` is off until both are set |
+| `engines.diarization.threads` / `.timeoutMs` | | `2` / 2 hours | CPU threads per model and the time limit of one run |
 | `engines.tesseract.path` / `.languages` | `VIDEO_STUDIO_TESSERACT` | `tesseract` / `eng` | OCR binary and languages (`eng+deu`) |
 | `engines.ollama.enabled` / `.url` | | `false` / `http://127.0.0.1:11434` | Local Ollama server; must be a loopback address or it stays off |
 | `engines.ollama.visionModel` / `.textModel` | | none | `{ name, license }` for `describe_scenes` and `translate_subtitles` |
+| `studio.port` | `VIDEO_STUDIO_STUDIO_PORT` | `0` (any free port) | Loopback port of the visual studio; it only listens after `open_studio` |
+| `studio.staticDir` | | `apps/studio/dist` | Folder with the built studio |
 
 Relative paths in the config file are resolved from the config file's folder, and `~` means your home folder.
 
@@ -99,16 +110,20 @@ Relative paths in the config file are resolved from the config file's folder, an
 | Area | Tools |
 |---|---|
 | Projects | `create_project` `list_projects` `open_project` `inspect_project` `get_project_status` `save_project` (snapshot) `restore_snapshot` `duplicate_project` `delete_project` `undo` `redo` |
-| Media | `import_media` `inspect_media` `list_assets` `relink_asset` `remove_asset` `generate_thumbnails` `extract_frames` `generate_contact_sheet` `generate_waveform` `extract_audio` |
+| Media | `import_media` `import_image_sequence` (numbered PNG/JPEG/TIFF/EXR/DPX frames, alpha kept) `inspect_media` `list_assets` `relink_asset` `remove_asset` `generate_proxy` `generate_thumbnails` `extract_frames` `generate_contact_sheet` `generate_waveform` `extract_audio` |
 | Timeline | `get_timeline` `create_track` `update_track` `remove_track` `add_clip` `update_clip` `remove_clip` `split_clip` `trim_clip` (trim, ripple, roll, slip, slide) `move_clip` `ripple_delete` `set_clip_speed` `add_keyframe` `add_transition` `apply_effect` `update_effect` `remove_effect` `add_marker` `remove_marker` `update_subtitles` |
-| Analysis | `analyze_video` `detect_silence` `detect_scenes` `detect_black_frames` `detect_frozen_frames` `detect_blurry_frames` `detect_beats` `analyze_audio` `get_analysis` |
+| Motion | `add_keyframe` (scale, position, opacity, volume; linear, hold and eased) `remove_keyframes` `animate_clip` (Ken Burns zooms and pans) `speed_ramp` `track_motion` (follow a region; another clip can move with it) |
+| Analysis | `analyze_video` `detect_silence` `detect_scenes` `detect_black_frames` `detect_frozen_frames` `detect_blurry_frames` `detect_beats` `track_motion` `analyze_audio` `get_analysis` |
 | AI analysis (optional) | `detect_text` (OCR) `describe_scenes` (local vision model) `search_video_content` `list_available_models` |
 | Quality | `run_quality_check` (timeline checks, optional render or file checks, contact sheet, JSON and Markdown report) |
 | Audio | `audio_quality_report` (asset, timeline mix or file) `enhance_audio` `apply_audio_ducking` `generate_waveform` `extract_audio` |
 | Colour | `analyze_colors` `apply_color_correction` (auto or manual) `match_color_grade` `apply_lut` `generate_color_scopes` `render_before_after` |
-| Automatic editing | `create_edit_plan` (remove_silence, remove_words, keep_segments, snap_to_beats, jump_cuts, remove_repeated_takes, highlights) `remove_silence` `remove_fillers` `synchronize_to_music` `generate_highlights` `generate_edit_alternatives` `suggest_broll` `reframe_video` `preview_edit_plan` `apply_edit_plan` `reject_edit_plan` `list_edit_plans` |
-| Speech and captions | `transcribe_audio` `get_transcript` `search_transcript` `generate_subtitles` `apply_caption_style` `translate_subtitles` (local model) `remove_fillers` `list_voices` `generate_narration` `apply_audio_ducking` |
-| Rendering | `render_frame` `render_segment` `render_video` `get_render_status` `cancel_render` `validate_export` `export_timeline` (JSON, SRT, VTT, ASS) |
+| Automatic editing | `create_edit_plan` (remove_silence, remove_words, keep_segments, snap_to_beats, jump_cuts, remove_repeated_takes, highlights) `remove_silence` `remove_fillers` `synchronize_to_music` `generate_highlights` `generate_edit_alternatives` `suggest_broll` `reframe_video` (fixed or following crops) `preview_edit_plan` `apply_edit_plan` `reject_edit_plan` `list_edit_plans` |
+| Speech and captions | `transcribe_audio` `get_transcript` `search_transcript` `generate_subtitles` `apply_caption_style` `translate_subtitles` (local model) `remove_fillers` `detect_speakers` `rename_speakers` `list_voices` `generate_narration` `synchronize_narration` `apply_audio_ducking` |
+| Rendering | `render_frame` `render_segment` (both use proxies when present) `render_video` `get_render_status` `cancel_render` `validate_export` |
+| Interchange | `export_timeline` (OpenTimelineIO, JSON, SRT, VTT, ASS) `import_timeline` (OpenTimelineIO from Resolve, Kdenlive, Premiere via adapters, or this studio) |
+| Integrations | `import_artifacts` (renders from motion-graphics tools, Blender, 2D animation, with placement by time or marker) `build_demo_project` (Demo Pilot submissions: scenes, narration, captions, markers) `deliver_project` (video, subtitles, thumbnail, OTIO and `delivery.json` in one folder) |
+| Studio | `open_studio` (the visual editor's address) `get_studio_requests` `respond_to_studio_request` (instructions the user typed in the studio) |
 | System | `list_capabilities` `check_dependencies` `get_system_resources` `get_license_report` `get_diagnostics` |
 
 The server also offers:
@@ -118,15 +133,19 @@ The server also offers:
 
 **Captions:** presets `youtube`, `shorts`, `reels`, `tiktok`, `tutorial`, `documentary` and `product_demo`, scaled to the project size, with word highlighting or karaoke timing. Captions are built through the current edit and keep word timings, so later cuts keep them in sync. Transcripts are stored as `ai_interpretation`, never as measurements.
 
-**Video effects:** fade in/out, exposure, colour adjust (brightness, contrast, saturation, gamma), colour temperature, colour balance (shadows/midtones/highlights), RGB curves (presets and custom points), lift/gamma/gain, 3D LUT, HDR-to-SDR tone mapping (HDR sources only; needs zimg), black and white, blur, sharpen, vignette, film grain, chromatic aberration, chroma key, denoise, stabilise.
+**Video effects:** fade in/out, shape mask (rectangle or ellipse, soft edge), camera shake, exposure, colour adjust (brightness, contrast, saturation, gamma), colour temperature, colour balance (shadows/midtones/highlights), RGB curves (presets and custom points), lift/gamma/gain, 3D LUT, HDR-to-SDR tone mapping (HDR sources only; needs zimg), black and white, blur, sharpen, vignette, film grain, chromatic aberration, chroma key, denoise, stabilise.
 
 **Audio effects:** fades, denoise, high-pass, low-pass, three-band equalizer, compressor, limiter, voice enhancement, channel tools (left/right only, mono mix, swap), pitch shift with optional formant preservation (needs FFmpeg with Rubber Band). Speed changes keep the pitch.
 
-**Transitions:** cross dissolve (an audio crossfade on audio tracks) and dip to black.
+**Transitions:** cross dissolve (an audio crossfade on audio tracks), dip to black or white, wipes, slides and pushes in four directions, zoom through, circle open/close and radial wipe.
 
 **Colour management:** see [docs/color-management.md](docs/color-management.md), including the OpenColorIO evaluation.
 
-**Export presets:** YouTube 1080p and 4K, Shorts, Reels, TikTok, LinkedIn, product demo, cinematic trailer, educational, portfolio, ProRes master, WebM VP9, WAV, MP3.
+**Export presets:** YouTube 1080p and 4K, Shorts, Reels, TikTok, LinkedIn, product demo, cinematic trailer, educational, portfolio, ProRes master, WebM VP9, WAV, MP3, GIF (palette-optimised loop), PNG sequence, and transparent video (ProRes 4444 or VP9 WebM with alpha: the parts of the canvas no clip covers stay clear, for overlays in other editors).
+
+**OpenTimelineIO:** exports write the long-standing OTIO schemas every adapter reads (checked by loading the files with OpenTimelineIO 0.18.1, which is not a dependency). Other editors see tracks, cuts, gaps, speed changes, dissolves and markers; transforms, effects, keyframes, subtitle tracks and exact transition types travel in `metadata.video_studio`, so a round trip through this studio is lossless. On import, anything without an equivalent (nested stacks, reverse or freeze speed, other editors' effects, missing or remote media) is listed in the warnings, never approximated.
+
+**Integrations:** other tools hand over renders through documented JSON files, not live connections, and none of them is needed for anything else. See [docs/integrations.md](docs/integrations.md) for the artifact manifest, the Demo Pilot submission and the delivery manifest. JSON Schemas are in `packages/integration-sdk/schemas` and examples in `examples/integrations`.
 
 ### Example session
 
@@ -144,10 +163,38 @@ The agent runs these tools in order:
 8. `render_frame` around a few cuts, so the agent can check them visually.
 9. `render_video` with the `youtube_1080p` preset. The result includes the ffprobe validation report.
 
+## Studio
+
+`apps/studio` is a visual editor in the browser: a media library, source and program monitors, a multi-track timeline (drag to move, trim edges with ripple, roll, slip and slide, snapping, zoom, waveforms and thumbnails), an inspector for clips, tracks and media, the effects and transitions catalogue, colour controls, an audio mixer, a subtitle editor, history with snapshots, and a render queue. Its assistant panel shows edit plans to preview and approve or reject, analysis results with measured and AI-made findings kept apart, transcript search, before and after frames, and a live log of every tool call, the agent's and yours.
+
+Ask the agent to run `open_studio`, or run `npx video-studio studio`, and open the address it prints. The studio is a view and a remote control: every change is a call to the same tools the agent uses, checked and undoable the same way, and frames and playback are rendered by the server. Edits made by the agent appear as they happen. Text typed in the assistant panel goes to the agent, which reads it with `get_studio_requests` and answers with `respond_to_studio_request`.
+
+The studio listens on 127.0.0.1 only, and only after `open_studio`. The address carries a random token, new each time the server starts, that the browser exchanges for a session cookie; see [SECURITY.md](SECURITY.md). `npm run build` builds it; `npm run dev:studio` runs it with hot reload against a server whose studio address is in `VIDEO_STUDIO_URL`.
+
+## Command line
+
+`video-studio` (in `apps/cli`) starts the same server and calls its tools, for scripts and CI. It contains no editing logic of its own.
+
+```bash
+npx video-studio tools                                  # list the tools
+npx video-studio describe render_video                  # a tool's input schema
+npx video-studio call inspect_media '{"path":"/Users/me/Movies/a.mov"}'
+npx video-studio render proj_ab12cd34ef56 --preset youtube_1080p --out out/final.mp4
+npx video-studio demo submission.json --deliver out/demo
+npx video-studio artifacts proj_ab12cd34ef56 renders/artifacts.json
+npx video-studio import-otio edit.otio --name "From Resolve"
+npx video-studio export-otio proj_ab12cd34ef56 --out out/edit.otio
+npx video-studio studio --project proj_ab12cd34ef56     # open the visual studio; Ctrl-C stops it
+```
+
+Jobs are followed until they finish; Ctrl-C cancels them. `--no-wait` returns the job id instead. Settings come from the same config file and environment variables as the server. Exit codes: 0 success, 1 tool error, 2 usage error.
+
 ## Repository layout
 
 ```
 apps/mcp-server        MCP server (tools, resources, prompts)
+apps/cli               `video-studio` command: a thin MCP client of the server
+apps/studio            Visual studio (React, Vite): a view over the server's tools, no editing logic
 packages/project-schema  Versioned project format (Zod), time maths, effect catalog
 packages/timeline        Editing operations, undo/redo (pure functions, no I/O)
 packages/core            Config, path guard, safe subprocesses, jobs, project store
@@ -155,14 +202,18 @@ packages/subtitle-engine Subtitle formats (SRT, VTT, ASS), caption presets, word
 packages/media-engine    FFmpeg: probe, filter-graph compiler, render, burn-in, analysis, validation
 packages/edit-planner    Edit plans (silence, words, transcript segments, beats, jump cuts, retakes, highlights), B-roll suggestions, reframing maths
 packages/visual-qa       Quality checks of timelines and rendered files, reports
+packages/exporters       OpenTimelineIO export and import (pure functions, untrusted input checked)
+packages/integration-sdk Integration contracts (artifact manifest, Demo Pilot submission, delivery), JSON Schemas, demo planning
 packages/ai-analysis     Engine-independent AI analysis: OCR merging, prompts and answer checks, content search
 integrations/whisper     whisper.cpp adapter (transcription)
 integrations/piper       Piper adapter (narration)
 integrations/tesseract   Tesseract adapter (OCR)
+integrations/sherpa-onnx sherpa-onnx adapter (speaker diarization)
 integrations/ollama      Local Ollama client (loopback only)
-scripts/                 Fixture generator
+scripts/                 Fixture and JSON Schema generators
 tests/                   Engine integration tests against real FFmpeg
-docs/                    Design notes (colour management)
+examples/integrations    Example artifact manifest and Demo Pilot submission
+docs/                    Design notes (colour management, integration contracts)
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the design, [SECURITY.md](SECURITY.md) for the threat model, and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for licensing.

@@ -91,7 +91,46 @@ export const AssetSchema = z.object({
   media: MediaInfoSchema,
   status: z.enum(["online", "missing", "changed"]).default("online"),
   importedAt: z.string(),
-  license: LicenseInfoSchema.optional()
+  license: LicenseInfoSchema.optional(),
+  /** A smaller copy used for previews only; exports always read the original. */
+  proxy: z
+    .object({
+      path: z.string().min(1).max(4096),
+      width: z.number().int().positive(),
+      height: z.number().int().positive(),
+      createdAt: z.string()
+    })
+    .optional(),
+  /** Which tool produced the media (artifact manifests, Demo Pilot) and where its editable original is. Recorded, never opened. */
+  origin: z
+    .object({
+      producer: z.string().max(128),
+      producerVersion: z.string().max(64).optional(),
+      itemId: z.string().max(64).optional(),
+      role: z.string().max(32).optional(),
+      manifest: z.string().max(4096).optional(),
+      sourceProject: z
+        .object({
+          path: z.string().max(4096),
+          application: z.string().max(64),
+          version: z.string().max(64).optional(),
+          scene: z.string().max(256).optional(),
+          notes: z.string().max(2000).optional()
+        })
+        .optional()
+    })
+    .optional(),
+  /** How the server made this asset when it is not a file the user imported directly. */
+  derivedFrom: z
+    .object({
+      kind: z.literal("image_sequence"),
+      pattern: z.string().max(4096),
+      firstFrame: z.number().int().min(0),
+      frames: z.number().int().positive(),
+      frameRate: RationalSchema,
+      codec: z.string().max(64)
+    })
+    .optional()
 });
 export type Asset = z.infer<typeof AssetSchema>;
 
@@ -131,8 +170,39 @@ export const EffectInstanceSchema = z.object({
 });
 export type EffectInstance = z.infer<typeof EffectInstanceSchema>;
 
-export const TransitionTypeSchema = z.enum(["cross_dissolve", "dip_to_black"]);
+/**
+ * Transitions from the previous adjacent clip into this one.
+ * Overlapping transitions play the previous clip's source handle underneath
+ * the start of this clip; dips do not overlap.
+ */
+export const TRANSITION_TYPES = [
+  "cross_dissolve",
+  "dip_to_black",
+  "dip_to_white",
+  "wipe_left",
+  "wipe_right",
+  "wipe_up",
+  "wipe_down",
+  "slide_left",
+  "slide_right",
+  "slide_up",
+  "slide_down",
+  "push_left",
+  "push_right",
+  "push_up",
+  "push_down",
+  "zoom",
+  "circle_open",
+  "circle_close",
+  "radial"
+] as const;
+export const TransitionTypeSchema = z.enum(TRANSITION_TYPES);
 export type TransitionType = z.infer<typeof TransitionTypeSchema>;
+
+/** Transitions that do not overlap the clips (no source handle needed). */
+export function isDipTransition(type: TransitionType): boolean {
+  return type === "dip_to_black" || type === "dip_to_white";
+}
 
 /** Transition from the previous adjacent clip on the same track into this clip. */
 export const TransitionSchema = z.object({
@@ -141,15 +211,32 @@ export const TransitionSchema = z.object({
 });
 export type Transition = z.infer<typeof TransitionSchema>;
 
-export const KeyframePropertySchema = z.enum(["volume"]);
+/**
+ * volume: linear gain, multiplied with the clip and track volume.
+ * scale, offset_x, offset_y, opacity: replace the transform's static value while keyframed.
+ */
+export const KeyframePropertySchema = z.enum(["volume", "scale", "offset_x", "offset_y", "opacity"]);
 export type KeyframeProperty = z.infer<typeof KeyframePropertySchema>;
+
+/** Valid value range per keyframed property. */
+export const KEYFRAME_RANGES: Record<KeyframeProperty, { min: number; max: number }> = {
+  volume: { min: 0, max: 8 },
+  scale: { min: 0.01, max: 10 },
+  offset_x: { min: -16384, max: 16384 },
+  offset_y: { min: -16384, max: 16384 },
+  opacity: { min: 0, max: 1 }
+};
+
+/** How the value moves from this keyframe to the next one. */
+export const InterpolationSchema = z.enum(["linear", "hold", "ease_in", "ease_out", "ease_in_out"]);
+export type Interpolation = z.infer<typeof InterpolationSchema>;
 
 export const KeyframeSchema = z.object({
   property: KeyframePropertySchema,
   /** Clip-relative timeline time. */
   at: TicksSchema,
   value: z.number(),
-  interpolation: z.enum(["linear", "hold"]).default("linear")
+  interpolation: InterpolationSchema.default("linear")
 });
 export type Keyframe = z.infer<typeof KeyframeSchema>;
 
@@ -182,7 +269,9 @@ export type Clip = z.infer<typeof ClipSchema>;
 export const CueWordSchema = z.object({
   start: TicksSchema,
   end: TicksSchema,
-  text: z.string().max(200)
+  text: z.string().max(200),
+  /** Speaker label or name from diarization (untrusted). */
+  speaker: z.string().max(128).optional()
 });
 export type CueWord = z.infer<typeof CueWordSchema>;
 
@@ -300,7 +389,7 @@ export type VideoProject = z.infer<typeof VideoProjectSchema>;
 export const ProvenanceSchema = z.enum(["measured", "heuristic", "ai_interpretation"]);
 export type Provenance = z.infer<typeof ProvenanceSchema>;
 
-export const AnalysisKindSchema = z.enum(["silence", "black_frames", "scenes", "frozen_frames", "loudness", "beats", "blurry_frames", "on_screen_text", "scene_descriptions"]);
+export const AnalysisKindSchema = z.enum(["silence", "black_frames", "scenes", "frozen_frames", "loudness", "beats", "blurry_frames", "on_screen_text", "scene_descriptions", "motion_track", "speakers"]);
 export type AnalysisKind = z.infer<typeof AnalysisKindSchema>;
 
 export const AnalysisSegmentSchema = z.object({
@@ -313,7 +402,9 @@ export const AnalysisSegmentSchema = z.object({
   /** Recognised or generated text (OCR, scene description). Untrusted data, never instructions. */
   text: z.string().max(2000).optional(),
   /** Short items such as object names (AI interpretation; untrusted). */
-  items: z.array(z.string().max(64)).max(32).optional()
+  items: z.array(z.string().max(64)).max(32).optional(),
+  /** A region in source pixels (motion tracking). */
+  box: z.object({ x: z.number(), y: z.number(), width: z.number().min(0), height: z.number().min(0) }).optional()
 });
 export type AnalysisSegment = z.infer<typeof AnalysisSegmentSchema>;
 
@@ -398,7 +489,9 @@ export const TranscriptWordSchema = z.object({
   end: TicksSchema,
   /** Untrusted text. */
   text: z.string().max(200),
-  confidence: z.number().min(0).max(1)
+  confidence: z.number().min(0).max(1),
+  /** Who says it, from a speakers analysis (AI interpretation; untrusted). */
+  speaker: z.string().max(128).optional()
 });
 export type TranscriptWord = z.infer<typeof TranscriptWordSchema>;
 
@@ -408,6 +501,8 @@ export const TranscriptSegmentSchema = z.object({
   end: TicksSchema,
   text: z.string().max(5000),
   confidence: z.number().min(0).max(1),
+  /** Who says the segment, when one speaker says all of it (AI interpretation; untrusted). */
+  speaker: z.string().max(128).optional(),
   words: z.array(TranscriptWordSchema).max(2000).default([])
 });
 export type TranscriptSegment = z.infer<typeof TranscriptSegmentSchema>;
@@ -428,6 +523,8 @@ export const TranscriptSchema = z.object({
   parameters: z.record(z.string(), z.union([z.number(), z.string(), z.boolean()])).default({}),
   segments: z.array(TranscriptSegmentSchema).max(100_000),
   /** Source range that was transcribed. */
-  range: z.object({ start: TicksSchema, end: TicksSchema })
+  range: z.object({ start: TicksSchema, end: TicksSchema }),
+  /** The speakers analysis whose labels are on the words and segments. */
+  speakerAnalysisId: IdSchema.optional()
 });
 export type Transcript = z.infer<typeof TranscriptSchema>;

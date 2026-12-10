@@ -154,13 +154,24 @@ export async function cropMapSheet(
       args.push("-map", "0:v:0", "-frames:v", "1", "-vf", `scale=${tileW}:-2,setsar=1,${dim},${box}`, ffmpeg.outputArg(path.join(dir, `tile${String(++i).padStart(3, "0")}.png`)));
       await ffmpeg.run(args, { timeoutMs: ffmpeg.config.limits.frameTimeoutMs, ...(options.signal ? { signal: options.signal } : {}) });
     }
-    const columns = Math.min(options.columns, items.length);
-    const rows = Math.ceil(items.length / columns);
-    const args = ["-loglevel", "error", "-y", "-protocol_whitelist", "file", "-framerate", "1", "-start_number", "1", "-i", `file:${path.join(dir, "tile%03d.png")}`];
-    args.push("-vf", `scale=${tileW}:-2,tile=${columns}x${rows}:padding=4:margin=4:color=0x202020`, "-frames:v", "1", "-q:v", "3", ffmpeg.outputArg(output));
-    await ffmpeg.run(args, { timeoutMs: ffmpeg.config.limits.frameTimeoutMs, ...(options.signal ? { signal: options.signal } : {}) });
+    await assembleTiles(ffmpeg, dir, items.length, output, options);
     return { output, tiles: items.length };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+/** Tile tile001.png… in `dir` into one sheet. */
+export async function assembleTiles(
+  ffmpeg: Ffmpeg,
+  dir: string,
+  count: number,
+  output: string,
+  options: { columns: number; tileWidth: number; signal?: AbortSignal }
+): Promise<void> {
+  const columns = Math.min(options.columns, count);
+  const rows = Math.ceil(count / columns);
+  const args = ["-loglevel", "error", "-y", "-protocol_whitelist", "file", "-framerate", "1", "-start_number", "1", "-i", `file:${path.join(dir, "tile%03d.png")}`];
+  args.push("-vf", `scale=${options.tileWidth}:-2,tile=${columns}x${rows}:padding=4:margin=4:color=0x202020`, "-frames:v", "1", "-q:v", "3", ffmpeg.outputArg(output));
+  await ffmpeg.run(args, { timeoutMs: ffmpeg.config.limits.frameTimeoutMs, ...(options.signal ? { signal: options.signal } : {}) });
 }

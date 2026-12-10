@@ -1,5 +1,6 @@
 import { accessSync, constants, existsSync } from "node:fs";
 import path from "node:path";
+import { NON_COMMERCIAL_LICENSE } from "@video-studio/core";
 import { listVoices } from "@video-studio/piper";
 import type { Studio } from "./studio.js";
 
@@ -33,6 +34,15 @@ export interface EngineStatus {
     binary: string;
     binary_found: boolean;
     voices: Array<{ id: string; available: boolean; license: string; language?: string; attribution?: string }>;
+    reason?: string;
+    hint?: string;
+  };
+  diarization: {
+    engine: "sherpa-onnx";
+    available: boolean;
+    binary: string;
+    binary_found: boolean;
+    models: Array<{ role: "segmentation" | "embedding"; file: string; found: boolean; license: string; attribution?: string; non_commercial?: true }>;
     reason?: string;
     hint?: string;
   };
@@ -76,5 +86,28 @@ export async function engineStatus(studio: Studio): Promise<EngineStatus> {
     narration.reason = "No Piper voice model is configured or found.";
     narration.hint = "Download a voice (.onnx + .onnx.json), check its licence on its model card, and add it under engines.piper.voices.";
   }
-  return { transcription, narration };
+  const { diarization: d } = studio.config.engines;
+  const diarizationBin = findExecutable(d.path);
+  const models = (["segmentation", "embedding"] as const).flatMap((role) => {
+    const m = role === "segmentation" ? d.segmentationModel : d.embeddingModel;
+    return m
+      ? [{ role, file: path.basename(m.path), found: existsSync(m.path), license: m.license, ...(m.attribution ? { attribution: m.attribution } : {}), ...(NON_COMMERCIAL_LICENSE.test(m.license) ? { non_commercial: true as const } : {}) }]
+      : [];
+  });
+  const diarization: EngineStatus["diarization"] = {
+    engine: "sherpa-onnx",
+    available: Boolean(diarizationBin) && models.length === 2 && models.every((m) => m.found),
+    binary: diarizationBin ?? d.path,
+    binary_found: Boolean(diarizationBin),
+    models
+  };
+  if (!diarizationBin) {
+    diarization.reason = `sherpa-onnx (${d.path}) was not found.`;
+    diarization.hint = "Download a sherpa-onnx release archive (Apache-2.0) from github.com/k2-fsa/sherpa-onnx/releases and set engines.diarization.path to its bin/sherpa-onnx-offline-speaker-diarization.";
+  } else if (!diarization.available) {
+    diarization.reason = models.length < 2 ? "The speaker segmentation and embedding models are not both configured." : "A configured diarization model file is missing.";
+    diarization.hint =
+      "Download sherpa-onnx-pyannote-segmentation-3-0 (MIT) and a speaker embedding model from the sherpa-onnx releases, check each model card's licence, and set engines.diarization.segmentationModel and embeddingModel ({path, license}).";
+  }
+  return { transcription, narration, diarization };
 }

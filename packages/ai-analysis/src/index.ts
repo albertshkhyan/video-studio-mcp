@@ -243,3 +243,122 @@ export function searchContent(docs: readonly ContentDoc[], query: string, option
   }
   return hits.sort((a, b) => b.score - a.score || a.start - b.start).slice(0, options.limit);
 }
+
+// ---------------------------------------------------------------------------
+// Speakers
+
+/** One stretch of speech by one speaker, from diarization (source time, any unit). */
+export interface SpeakerTurn {
+  start: number;
+  end: number;
+  speaker: string;
+  confidence: number;
+}
+
+interface SpeakerWord {
+  start: number;
+  end: number;
+  text: string;
+  confidence: number;
+  speaker?: string;
+}
+
+interface SpeakerSegment<W extends SpeakerWord> {
+  id: string;
+  start: number;
+  end: number;
+  text: string;
+  confidence: number;
+  speaker?: string;
+  words: W[];
+}
+
+/** The speaker whose turns cover most of [start, end), or the nearest turn within `reach`. */
+export function speakerAt(turns: readonly SpeakerTurn[], start: number, end: number, reach: number): string | undefined {
+  const cover = new Map<string, number>();
+  for (const t of turns) {
+    const overlap = Math.min(end, t.end) - Math.max(start, t.start);
+    if (overlap > 0) cover.set(t.speaker, (cover.get(t.speaker) ?? 0) + overlap);
+  }
+  if (cover.size) return [...cover.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]![0];
+  let best: { speaker: string; distance: number } | undefined;
+  for (const t of turns) {
+    const distance = t.end <= start ? start - t.end : t.start >= end ? t.start - end : 0;
+    if (distance <= reach && (!best || distance < best.distance)) best = { speaker: t.speaker, distance };
+  }
+  return best?.speaker;
+}
+
+/**
+ * Put speakers on transcript words and split segments where the speaker
+ * changes. Words outside every turn (diarization skips very short speech)
+ * take the speaker of the words around them. The first part of a split
+ * segment keeps its id.
+ */
+export function assignSpeakers<W extends SpeakerWord, S extends SpeakerSegment<W>>(
+  segments: readonly S[],
+  turns: readonly SpeakerTurn[],
+  options: { reach: number; newId: () => string }
+): { segments: S[]; labelledWords: number; inferredWords: number; splits: number } {
+  let labelledWords = 0;
+  let inferredWords = 0;
+  let splits = 0;
+  const out: S[] = [];
+  for (const segment of segments) {
+    if (segment.words.length === 0) {
+      const speaker = speakerAt(turns, segment.start, segment.end, options.reach);
+      const { speaker: _old, ...rest } = segment;
+      out.push((speaker ? { ...rest, speaker } : rest) as S);
+      continue;
+    }
+    const found = segment.words.map((w) => speakerAt(turns, w.start, Math.max(w.end, w.start + 1), options.reach));
+    labelledWords += found.filter(Boolean).length;
+    // Fill gaps from the previous word, else the next one.
+    const filled = [...found];
+    for (let i = 1; i < filled.length; i++) if (!filled[i] && filled[i - 1]) filled[i] = filled[i - 1];
+    for (let i = filled.length - 2; i >= 0; i--) if (!filled[i] && filled[i + 1]) filled[i] = filled[i + 1];
+    inferredWords += filled.filter(Boolean).length - found.filter(Boolean).length;
+    const words = segment.words.map((w, i) => {
+      const { speaker: _old, ...rest } = w;
+      return (filled[i] ? { ...rest, speaker: filled[i] } : rest) as W;
+    });
+    const runs: W[][] = [];
+    for (const w of words) {
+      const last = runs[runs.length - 1];
+      if (last && last[0]!.speaker === w.speaker) last.push(w);
+      else runs.push([w]);
+    }
+    splits += runs.length - 1;
+    runs.forEach((run, k) => {
+      const { speaker: _old, ...rest } = segment;
+      const speaker = run[0]!.speaker;
+      out.push({
+        ...rest,
+        id: k === 0 ? segment.id : options.newId(),
+        start: runs.length === 1 ? segment.start : run[0]!.start,
+        end: runs.length === 1 ? segment.end : run[run.length - 1]!.end,
+        text: runs.length === 1 ? segment.text : run.map((w) => w.text).join(" "),
+        confidence: runs.length === 1 ? segment.confidence : run.reduce((a, w) => a + w.confidence, 0) / run.length,
+        ...(speaker ? { speaker } : {}),
+        words: run
+      } as S);
+    });
+  }
+  return { segments: out, labelledWords, inferredWords, splits };
+}
+
+/** Speaking time, turns and first appearance per speaker, most talkative first. */
+export function speakerSummary(turns: readonly SpeakerTurn[]): Array<{ speaker: string; total: number; turns: number; first: number; confidence: number }> {
+  const by = new Map<string, { speaker: string; total: number; turns: number; first: number; confidenceSum: number }>();
+  for (const t of turns) {
+    const s = by.get(t.speaker) ?? { speaker: t.speaker, total: 0, turns: 0, first: t.start, confidenceSum: 0 };
+    s.total += t.end - t.start;
+    s.turns += 1;
+    s.first = Math.min(s.first, t.start);
+    s.confidenceSum += t.confidence;
+    by.set(t.speaker, s);
+  }
+  return [...by.values()]
+    .map(({ confidenceSum, ...s }) => ({ ...s, confidence: confidenceSum / s.turns }))
+    .sort((a, b) => b.total - a.total || a.first - b.first);
+}
