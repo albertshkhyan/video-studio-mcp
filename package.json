@@ -31,7 +31,9 @@
     "smoke:integrations": "npm run build && node apps/mcp-server/scripts/integrations-smoke.mjs",
     "dev:studio": "npm run dev -w video-studio-studio",
     "smoke:speakers": "npm run build && node apps/mcp-server/scripts/speakers-smoke.mjs",
-    "bench": "npm run build && node scripts/benchmark.mjs"
+    "smoke:detection": "npm run build && node apps/mcp-server/scripts/detection-smoke.mjs",
+    "bench": "npm run build && node scripts/benchmark.mjs",
+    "setup:detection": "npm run build && node scripts/setup-detection.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

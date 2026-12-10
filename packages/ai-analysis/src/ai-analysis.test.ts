@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assignSpeakers, mergeTextSamples, plausibleText, readTranslation, sanitizeDescription, searchContent, speakerAt, speakerSummary, translationBatches } from "./index.js";
+import { assignSpeakers, labelStretches, mergeTextSamples, plausibleText, readTranslation, sanitizeDescription, searchContent, speakerAt, speakerSummary, translationBatches } from "./index.js";
 
 describe("on-screen text", () => {
   it("merges repeated readings and drops symbol noise", () => {
@@ -49,6 +49,20 @@ describe("searchContent", () => {
     expect(hits[0]!.score).toBe(1);
     expect(hits[1]!.matched).toEqual(["screen"]);
     expect(searchContent(docs, "  ", { limit: 5 })).toEqual([]);
+  });
+});
+
+describe("labelStretches", () => {
+  it("joins detections of one label that follow each other, and finds them by name", () => {
+    const d = (start: number, label: string, confidence = 0.5) => ({ start, end: start + 1, label, confidence });
+    const stretches = labelStretches([d(0, "person"), d(1, "person", 0.9), d(5, "person"), d(1, "laptop"), d(2, "laptop")], 1.5);
+    expect(stretches).toEqual([
+      { label: "person", start: 0, end: 2, detections: 2, confidence: 0.9 },
+      { label: "laptop", start: 1, end: 3, detections: 2, confidence: 0.5 },
+      { label: "person", start: 5, end: 6, detections: 1, confidence: 0.5 }
+    ]);
+    const docs = stretches.map((s) => ({ source: "objects" as const, assetId: "a", start: s.start, end: s.end, text: s.label, refId: "x" }));
+    expect(searchContent(docs, "laptops", { limit: 5 }).map((h) => h.start)).toEqual([1]);
   });
 });
 

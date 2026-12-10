@@ -1,6 +1,7 @@
 import { accessSync, constants, existsSync } from "node:fs";
 import path from "node:path";
 import { NON_COMMERCIAL_LICENSE } from "@video-studio/core";
+import { locateRuntime } from "@video-studio/onnx-detect";
 import { listVoices } from "@video-studio/piper";
 import type { Studio } from "./studio.js";
 
@@ -43,6 +44,17 @@ export interface EngineStatus {
     binary: string;
     binary_found: boolean;
     models: Array<{ role: "segmentation" | "embedding"; file: string; found: boolean; license: string; attribution?: string; non_commercial?: true }>;
+    reason?: string;
+    hint?: string;
+  };
+  detection: {
+    engine: "onnxruntime-node";
+    available: boolean;
+    /** What detect_objects can find here. */
+    kinds: Array<"objects" | "faces">;
+    runtime_found: boolean;
+    runtime_dir: string | null;
+    models: Array<{ role: "objects" | "faces"; file: string; found: boolean; license: string; attribution?: string; non_commercial?: true }>;
     reason?: string;
     hint?: string;
   };
@@ -109,5 +121,29 @@ export async function engineStatus(studio: Studio): Promise<EngineStatus> {
     diarization.hint =
       "Download sherpa-onnx-pyannote-segmentation-3-0 (MIT) and a speaker embedding model from the sherpa-onnx releases, check each model card's licence, and set engines.diarization.segmentationModel and embeddingModel ({path, license}).";
   }
-  return { transcription, narration, diarization };
+  const det = studio.config.engines.detection;
+  const runtimeFound = Boolean(locateRuntime(det.runtimeDir));
+  const detModels = (["objects", "faces"] as const).flatMap((role) => {
+    const m = role === "objects" ? det.objectModel : det.faceModel;
+    return m
+      ? [{ role, file: path.basename(m.path), found: existsSync(m.path), license: m.license, ...(m.attribution ? { attribution: m.attribution } : {}), ...(NON_COMMERCIAL_LICENSE.test(m.license) ? { non_commercial: true as const } : {}) }]
+      : [];
+  });
+  const kinds = runtimeFound ? detModels.filter((m) => m.found).map((m) => m.role) : [];
+  const detection: EngineStatus["detection"] = {
+    engine: "onnxruntime-node",
+    available: kinds.length > 0,
+    kinds,
+    runtime_found: runtimeFound,
+    runtime_dir: det.runtimeDir ?? null,
+    models: detModels
+  };
+  if (!runtimeFound) {
+    detection.reason = "ONNX Runtime (onnxruntime-node) is not installed.";
+    detection.hint = "Run npm run setup:detection: it installs onnxruntime-node (MIT) into the data folder and can download YOLOX-S (Apache-2.0) and YuNet (MIT), printing the config to add.";
+  } else if (!detection.available) {
+    detection.reason = detModels.length ? "A configured detection model file is missing." : "No detection model is configured.";
+    detection.hint = "Set engines.detection.objectModel (a YOLOX ONNX export) and/or faceModel (YuNet) as {path, license}; npm run setup:detection can download both.";
+  }
+  return { transcription, narration, diarization, detection };
 }

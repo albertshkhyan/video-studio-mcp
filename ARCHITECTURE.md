@@ -189,6 +189,21 @@ A cold chunked preview costs about 50 % more than one pass (each chunk starts it
 - **Search** (`search_video_content`) is lexical over transcript segments, on-screen text and descriptions (with object lists), mapped to the current timeline.
 - Results are stored as analyses (`on_screen_text`, `scene_descriptions`) with `provenance: "ai_interpretation"`, the engine and the model's recorded licence.
 
+## Object and face detection
+
+`integrations/onnx-detect` runs two model families through ONNX Runtime (onnxruntime-node, MIT), the only optional engine loaded into the server process. It is not a dependency (about 300 MB): `loadRuntime` resolves it from `engines.detection.runtimeDir`, where `npm run setup:detection` installs a pinned version, and then through normal module resolution.
+
+- **Models are recognised by their tensors, not by name.** A single `[1,3,H,W]` input and a `[1,N,5+C]` output where N matches a stride-8/16/32 grid is YOLOX; the outputs `cls_8 … kps_32` are YuNet. Anything else is refused.
+- **Pre-processing is done by FFmpeg.** Each sampled frame is seeked, scaled to fit the model input and padded at the bottom and right (grey 114 for YOLOX, black for YuNet), then piped out as BGR24. The decoder only reorders it to CHW float32, keeping the 0–255 range both families expect.
+- **Decoding is pure and unit tested** (`decode.ts`).
+  - YOLOX: `(t + grid) × stride` for centres and `exp(t) × stride` for sizes; score = objectness × class; class-agnostic NMS at IoU 0.45, as in the reference demo.
+  - YuNet: score = √(cls × obj), the same grid decode for boxes and five landmarks, NMS at IoU 0.3.
+  - Boxes are divided by the letterbox ratio and clipped to the source frame.
+  - The output was checked against the YOLOX reference results on its sample image (bicycle 0.955, dog 0.913, truck 0.619), and on faces in OpenCV's sample portraits.
+- **`detect_objects`** samples every `interval_seconds` (widened to stay under `max_samples`). It stores an `objects` and/or `faces` analysis: one segment per detection, with label, confidence and a box in source pixels, as `ai_interpretation`. It returns per-label counts and visible ranges (`labelRanges`: samples within 1.5 intervals are joined), placed on the timeline. It also returns a detection sheet: the busiest frames with boxes drawn (`boxSheet`; tiles are padded to one size so stills of any shape can share a sheet).
+- **Search.** `search_video_content` turns objects and faces analyses into one searchable stretch per label (`labelStretches`). A run limited to some labels never replaces a full run in search.
+- **Speed.** On an Apple M5 Pro on the CPU provider, one frame takes about 50 ms with YOLOX-S at 640×640, 12 ms with YOLOX-Nano and 7 ms with YuNet, plus the FFmpeg seek and decode per frame and model. In the detection smoke test, 16 frames through both models took 4.3 s in total, including loading the models.
+
 ## Analysis
 
 Analyses run as background jobs. Each one is a deterministic FFmpeg measurement:

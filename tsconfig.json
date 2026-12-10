@@ -47,6 +47,9 @@
       "path": "integrations/sherpa-onnx"
     },
     {
+      "path": "integrations/onnx-detect"
+    },
+    {
       "path": "apps/mcp-server"
     },
     {

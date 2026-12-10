@@ -26,7 +26,7 @@ const CORE_FILTERS: Record<string, string[]> = {
 /** Features from the roadmap that are not implemented, stated plainly. */
 const PLANNED = [
   { feature: "Narration script import from files, re-synthesising narration to fit a scene", engine: "Piper + edit planner", status: "planned" },
-  { feature: "Face / object detection with boxes, embedding-based (semantic) search", engine: "optional local models", status: "planned" },
+  { feature: "Embedding-based (semantic) search over frames; face-aware reframing", engine: "optional local models", status: "planned" },
   { feature: "Quality checks of the result by a vision model (subjective review)", engine: "optional local models", status: "planned" },
   { feature: "Continuous speed curves (time remapping) and keyframed masks", engine: "FFmpeg", status: "planned" },
   { feature: "Object tracking that copes with scale change, rotation and occlusion", engine: "optional OpenCV adapter", status: "planned" },
@@ -86,6 +86,7 @@ export const systemTools: ToolModule = (server, studio) => {
           };
         }
         if (section === "all" || section === "analysis") {
+          const detection = (await engineStatus(studio)).detection;
           data.analysis = {
             available: [
               { kind: "silence", tool: "detect_silence", provenance: "measured" },
@@ -98,9 +99,11 @@ export const systemTools: ToolModule = (server, studio) => {
               { kind: "on_screen_text", tool: "detect_text", provenance: "ai_interpretation", needs: "Tesseract (optional, Apache-2.0)" },
               { kind: "scene_descriptions", tool: "describe_scenes", provenance: "ai_interpretation", needs: "local Ollama with a vision model (optional, off by default)" },
               { kind: "motion_track", tool: "track_motion", provenance: "measured", note: "Template matching of a region; stops when the match gets weak. Check the track sheet." },
-              { kind: "speakers", tool: "detect_speakers", provenance: "ai_interpretation", needs: "sherpa-onnx with a segmentation and a speaker-embedding model (optional, configured with their licences)", then: ["rename_speakers", "search_transcript speaker", "generate_subtitles (speaker per cue)"] }
+              { kind: "speakers", tool: "detect_speakers", provenance: "ai_interpretation", needs: "sherpa-onnx with a segmentation and a speaker-embedding model (optional, configured with their licences)", then: ["rename_speakers", "search_transcript speaker", "generate_subtitles (speaker per cue)"] },
+              { kind: "objects", tool: "detect_objects", provenance: "ai_interpretation", needs: "ONNX Runtime and a YOLOX model (optional; npm run setup:detection)", what: "80 COCO categories with boxes at sampled frames", engine: detection },
+              { kind: "faces", tool: "detect_objects", provenance: "ai_interpretation", needs: "ONNX Runtime and the YuNet face model (optional; npm run setup:detection)", what: "face boxes and five landmarks at sampled frames; never identities" }
             ],
-            search: { tool: "search_video_content", over: ["transcripts", "on_screen_text", "scene_descriptions"], method: "lexical (words), not semantic" },
+            search: { tool: "search_video_content", over: ["transcripts", "on_screen_text", "scene_descriptions", "objects and faces"], method: "lexical (words), not semantic" },
             reframing: { tool: "reframe_video", aspects: ["9:16", "4:5", "1:1"], method: "a crop per shot from measured detail and motion, fixed or (motion: follow) panning within the shot; heuristic choice" },
             motion: {
               keyframes: { tool: "add_keyframe", properties: ["volume", "scale", "offset_x", "offset_y", "opacity"], interpolation: ["linear", "hold", "ease_in", "ease_out", "ease_in_out"] },
@@ -335,6 +338,13 @@ export const systemTools: ToolModule = (server, studio) => {
             { name: "@opentelemetry/api", license: "Apache-2.0", bundled: true },
             { name: "zod", license: "MIT", bundled: true }
           ],
+          detection: {
+            runtime: { name: "onnxruntime-node", license: "MIT", bundled: false, note: "Optional, installed separately (npm run setup:detection); loaded in-process only for detect_objects." },
+            models: (["objectModel", "faceModel"] as const).flatMap((k) => {
+              const m = studio.config.engines.detection[k];
+              return m ? [{ role: k === "objectModel" ? "objects" : "faces", file: path.basename(m.path), license: m.license, ...(m.attribution ? { attribution: m.attribution } : {}), ...(NON_COMMERCIAL_LICENSE.test(m.license) ? { non_commercial: true } : {}) }] : [];
+            })
+          },
           external_tools: [
             {
               name: "FFmpeg",

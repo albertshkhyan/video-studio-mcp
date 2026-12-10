@@ -20,7 +20,8 @@ export default defineConfig({
       "@video-studio/piper": pkg("piper", "integrations"),
       "@video-studio/tesseract": pkg("tesseract", "integrations"),
       "@video-studio/ollama": pkg("ollama", "integrations"),
-      "@video-studio/sherpa-onnx": pkg("sherpa-onnx", "integrations")
+      "@video-studio/sherpa-onnx": pkg("sherpa-onnx", "integrations"),
+      "@video-studio/onnx-detect": pkg("onnx-detect", "integrations")
     }
   },
   test: {

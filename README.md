@@ -22,6 +22,7 @@ Optional, each enabling more tools (`list_capabilities` section `speech` shows w
 - **Transcription:** [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (`brew install whisper-cpp`) and a ggml model, e.g. `ggml-base.en.bin` or `ggml-small.bin`.
 - **Narration:** [Piper](https://github.com/OHF-Voice/piper1-gpl) (`pip install piper-tts`) and voice models (`.onnx` + `.onnx.json`). Check each voice's licence on its model card and record it in the config.
 - **Speaker diarization (who speaks when):** [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0). Download a prebuilt release archive for your platform and use its `bin/sherpa-onnx-offline-speaker-diarization`, plus two models: [pyannote segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0) (MIT) and a speaker-embedding model such as WeSpeaker ResNet34 trained on VoxCeleb (CC-BY-4.0; give attribution). Record each model's licence in the config. Avoid models whose licence is non-commercial (for example reverb-diarization); the server warns when a recorded licence says so.
+- **Objects and faces:** `npm run setup:detection` installs [ONNX Runtime for Node](https://github.com/microsoft/onnxruntime) (MIT, about 300 MB, into the data folder, not into the project), downloads [YOLOX-S](https://github.com/Megvii-BaseDetection/YOLOX) (Apache-2.0; 80 COCO categories) and [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) (MIT; faces), checks each file against a pinned SHA-256, and prints the `engines.detection` settings to add. `--object-model nano` picks the smaller, less accurate YOLOX-Nano; `--no-faces` skips YuNet.
 - **On-screen text (OCR):** [Tesseract](https://github.com/tesseract-ocr/tesseract) (`brew install tesseract`, Apache-2.0).
 - **Scene descriptions and subtitle translation:** [Ollama](https://github.com/ollama/ollama) (MIT) running locally, with a vision model and a text model you choose. Off by default; turn it on in the config and record each model's licence. Model licences differ: Qwen3 models are Apache-2.0, Gemma models use the Gemma Terms of Use, which restrict some uses. Frames and text are only sent to a loopback address.
 
@@ -43,6 +44,7 @@ npm run fixtures     # generate test media into fixtures/generated
 npm run smoke        # build, start the server over stdio, run 61 tool calls
 npm run smoke:speech # transcription, filler cuts, captions (with burn-in), narration, narration timing, ducking
 npm run smoke:speakers # speaker diarization, renaming, speaker-labelled transcripts and captions
+npm run smoke:detection # object and face detection (contract always; real models after setup:detection)
 npm run smoke:audio-color # beats and cutting to music, audio QA, audio effects, colour correction, matching, scopes
 npm run smoke:editing # quality checks, plan strategies, reframing, optional OCR and local models
 npm run smoke:motion  # transitions, keyframes, masks, Ken Burns, speed ramps, tracking, following reframes (frames are measured)
@@ -101,6 +103,9 @@ Environment variables override individual settings.
 | `engines.diarization.path` | `VIDEO_STUDIO_DIARIZATION` | `sherpa-onnx-offline-speaker-diarization` | sherpa-onnx diarization binary |
 | `engines.diarization.segmentationModel` / `.embeddingModel` | | none | `{ path, license, attribution? }` each; `detect_speakers` is off until both are set |
 | `engines.diarization.threads` / `.timeoutMs` | | `2` / 2 hours | CPU threads per model and the time limit of one run |
+| `engines.detection.runtimeDir` | | `<dataDir>/runtime` | Folder whose `node_modules` holds onnxruntime-node |
+| `engines.detection.objectModel` / `.faceModel` | | none | `{ path, license, attribution? }`: a YOLOX ONNX export and YuNet; `detect_objects` finds what has a model |
+| `engines.detection.threads` | | `2` | CPU threads per model |
 | `engines.tesseract.path` / `.languages` | `VIDEO_STUDIO_TESSERACT` | `tesseract` / `eng` | OCR binary and languages (`eng+deu`) |
 | `engines.ollama.enabled` / `.url` | | `false` / `http://127.0.0.1:11434` | Local Ollama server; must be a loopback address or it stays off |
 | `engines.ollama.visionModel` / `.textModel` | | none | `{ name, license }` for `describe_scenes` and `translate_subtitles` |
@@ -118,7 +123,7 @@ Relative paths in the config file are resolved from the config file's folder, an
 | Timeline | `get_timeline` `create_track` `update_track` `remove_track` `add_clip` `update_clip` `remove_clip` `split_clip` `trim_clip` (trim, ripple, roll, slip, slide) `move_clip` `ripple_delete` `set_clip_speed` `add_keyframe` `add_transition` `apply_effect` `update_effect` `remove_effect` `add_marker` `remove_marker` `update_subtitles` |
 | Motion | `add_keyframe` (scale, position, opacity, volume; linear, hold and eased) `remove_keyframes` `animate_clip` (Ken Burns zooms and pans) `speed_ramp` `track_motion` (follow a region; another clip can move with it) |
 | Analysis | `analyze_video` `detect_silence` `detect_scenes` `detect_black_frames` `detect_frozen_frames` `detect_blurry_frames` `detect_beats` `track_motion` `analyze_audio` `get_analysis` |
-| AI analysis (optional) | `detect_text` (OCR) `describe_scenes` (local vision model) `search_video_content` `generate_video_summary` (chapters, speech, shots, on-screen text; optional prose from a local model) `list_available_models` |
+| AI analysis (optional) | `detect_objects` (objects and faces with boxes, local ONNX models) `detect_text` (OCR) `describe_scenes` (local vision model) `search_video_content` `generate_video_summary` (chapters, speech, shots, on-screen text; optional prose from a local model) `list_available_models` |
 | Quality | `run_quality_check` (timeline checks, optional render or file checks, contact sheet, JSON and Markdown report) |
 | Audio | `audio_quality_report` (asset, timeline mix or file) `enhance_audio` `normalize_audio` `mix_audio` `apply_audio_ducking` `generate_waveform` `extract_audio` |
 | Colour | `analyze_colors` `apply_color_correction` (auto or manual) `match_color_grade` `apply_lut` `generate_color_scopes` `render_before_after` |
@@ -215,6 +220,7 @@ integrations/whisper     whisper.cpp adapter (transcription)
 integrations/piper       Piper adapter (narration)
 integrations/tesseract   Tesseract adapter (OCR)
 integrations/sherpa-onnx sherpa-onnx adapter (speaker diarization)
+integrations/onnx-detect  Object and face detection through ONNX Runtime (YOLOX, YuNet decoding)
 integrations/ollama      Local Ollama client (loopback only)
 scripts/                 Fixture and JSON Schema generators
 tests/                   Engine integration tests against real FFmpeg, skills checks

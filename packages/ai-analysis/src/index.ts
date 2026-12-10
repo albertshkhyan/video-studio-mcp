@@ -199,7 +199,7 @@ export function readTranslation(batch: readonly CueText[], raw: unknown): Array<
 // ---------------------------------------------------------------------------
 // Search
 
-export type ContentSource = "transcript" | "on_screen_text" | "description";
+export type ContentSource = "transcript" | "on_screen_text" | "description" | "objects";
 
 export interface ContentDoc {
   source: ContentSource;
@@ -242,6 +242,36 @@ export function searchContent(docs: readonly ContentDoc[], query: string, option
     if (score >= (options.minScore ?? 0.3)) hits.push({ ...d, score, matched: [...new Set(matched)] });
   }
   return hits.sort((a, b) => b.score - a.score || a.start - b.start).slice(0, options.limit);
+}
+
+/**
+ * Join labelled detections (object or face boxes at sampled times) into one
+ * stretch per label wherever they follow each other within `gap`, so a
+ * search hit is "person, 12.0–31.5 s" rather than one hit per frame.
+ */
+export function labelStretches(
+  items: ReadonlyArray<{ start: number; end: number; label: string; confidence: number }>,
+  gap: number
+): Array<{ label: string; start: number; end: number; detections: number; confidence: number }> {
+  const byLabel = new Map<string, Array<{ start: number; end: number; confidence: number }>>();
+  for (const i of items) byLabel.set(i.label, [...(byLabel.get(i.label) ?? []), i]);
+  const out: Array<{ label: string; start: number; end: number; detections: number; confidence: number }> = [];
+  for (const [label, list] of byLabel) {
+    list.sort((a, b) => a.start - b.start);
+    let cur: (typeof out)[number] | undefined;
+    for (const i of list) {
+      if (cur && i.start <= cur.end + gap) {
+        cur.end = Math.max(cur.end, i.end);
+        cur.detections++;
+        cur.confidence = Math.max(cur.confidence, i.confidence);
+      } else {
+        if (cur) out.push(cur);
+        cur = { label, start: i.start, end: i.end, detections: 1, confidence: i.confidence };
+      }
+    }
+    if (cur) out.push(cur);
+  }
+  return out.sort((a, b) => a.start - b.start || a.label.localeCompare(b.label));
 }
 
 // ---------------------------------------------------------------------------

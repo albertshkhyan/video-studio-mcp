@@ -134,6 +134,17 @@ export const ConfigFileSchema = z.strictObject({
           timeoutMs: z.number().int().min(10_000).default(2 * 60 * 60_000)
         })
         .default({ path: "sherpa-onnx-offline-speaker-diarization", threads: 2, timeoutMs: 2 * 60 * 60_000 }),
+      detection: z
+        .strictObject({
+          /** Folder whose node_modules holds onnxruntime-node (MIT). Default: <dataDir>/runtime, where npm run setup:detection installs it. */
+          runtimeDir: z.string().optional(),
+          /** Object detector: an official YOLOX ONNX export (Apache-2.0). detect_objects finds no objects without it. */
+          objectModel: DiarizationModelSchema.optional(),
+          /** Face detector: OpenCV Zoo YuNet face_detection_yunet_2023mar.onnx (MIT). detect_objects finds no faces without it. */
+          faceModel: DiarizationModelSchema.optional(),
+          threads: z.number().int().min(1).max(16).default(2)
+        })
+        .default({ threads: 2 }),
       ollama: z
         .strictObject({
           /** Off unless turned on: scene descriptions and subtitle translation talk to a local Ollama server. */
@@ -153,6 +164,7 @@ export const ConfigFileSchema = z.strictObject({
       piper: { path: "piper", voices: [], timeoutMs: 30 * 60_000 },
       tesseract: { path: "tesseract", languages: "eng", timeoutMs: 60_000 },
       diarization: { path: "sherpa-onnx-offline-speaker-diarization", threads: 2, timeoutMs: 2 * 60 * 60_000 },
+      detection: { threads: 2 },
       ollama: { enabled: false, url: "http://127.0.0.1:11434", timeoutMs: 180_000 }
     })
 });
@@ -292,6 +304,16 @@ export function loadConfig(options: LoadConfigOptions = {}): StudioConfig {
   };
   const segmentationModel = model(diarizationFile.segmentationModel, "segmentation");
   const embeddingModel = model(diarizationFile.embeddingModel, "embedding");
+  const detectionFile = file.engines.detection;
+  const detectionModel = (m: typeof detectionFile.objectModel, what: string) => {
+    if (!m) return undefined;
+    const resolved = { ...m, path: resolveFrom(baseDir, m.path) };
+    if (!existsSync(resolved.path)) warnings.push(`The ${what} detection model was not found: ${resolved.path}.`);
+    if (NON_COMMERCIAL_LICENSE.test(m.license)) warnings.push(`The ${what} detection model's licence "${m.license}" looks non-commercial; detections made with it may not be usable in commercial work.`);
+    return resolved;
+  };
+  const objectModel = detectionModel(detectionFile.objectModel, "object");
+  const faceModel = detectionModel(detectionFile.faceModel, "face");
   const ollama = { ...file.engines.ollama };
   if (ollama.enabled && !isLoopbackUrl(ollama.url)) {
     warnings.push(`engines.ollama.url must be a loopback address (http://127.0.0.1:11434); "${ollama.url}" was refused and Ollama is disabled.`);
@@ -309,6 +331,12 @@ export function loadConfig(options: LoadConfigOptions = {}): StudioConfig {
         timeoutMs: diarizationFile.timeoutMs,
         ...(segmentationModel ? { segmentationModel } : {}),
         ...(embeddingModel ? { embeddingModel } : {})
+      },
+      detection: {
+        runtimeDir: detectionFile.runtimeDir ? resolveFrom(baseDir, detectionFile.runtimeDir) : path.join(dataDir, "runtime"),
+        threads: detectionFile.threads,
+        ...(objectModel ? { objectModel } : {}),
+        ...(faceModel ? { faceModel } : {})
       },
       ollama
     },
@@ -360,6 +388,11 @@ export function describeConfig(config: StudioConfig): Record<string, unknown> {
         path: config.engines.diarization.path,
         segmentationModel: config.engines.diarization.segmentationModel ?? null,
         embeddingModel: config.engines.diarization.embeddingModel ?? null
+      },
+      detection: {
+        runtimeDir: config.engines.detection.runtimeDir ?? null,
+        objectModel: config.engines.detection.objectModel ?? null,
+        faceModel: config.engines.detection.faceModel ?? null
       },
       ollama: {
         enabled: config.engines.ollama.enabled,
