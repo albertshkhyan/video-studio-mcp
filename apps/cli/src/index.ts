@@ -15,7 +15,7 @@ import { parseArgs } from "node:util";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport, getDefaultEnvironment } from "@modelcontextprotocol/client/stdio";
 
-export const CLI_VERSION = "0.5.0";
+export const CLI_VERSION = "0.6.0";
 
 const USAGE = `video-studio ${CLI_VERSION}: run video-studio-mcp tools from scripts.
 

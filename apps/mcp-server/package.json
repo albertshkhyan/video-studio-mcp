@@ -1,6 +1,6 @@
 {
   "name": "video-studio-mcp",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Local-first MCP server for AI-driven video editing, analysis and rendering with FFmpeg.",
   "license": "Apache-2.0",
   "type": "module",

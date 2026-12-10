@@ -9,7 +9,7 @@ The agent works on a saved, editable project, not on files. It imports media, bu
 - **Frame-accurate:** time is stored as integer ticks (705,600,000 per second), so NTSC rates such as 29.97 stay exact.
 - **Honest capabilities:** effects that are not implemented are refused, never approximated. `list_capabilities` reports what this machine supports.
 
-> **Status: 0.5 ("Studio and interchange").** The core editing, analysis, planning and export pipeline works end to end, with transcription, captions and narration (0.2), the audio and colour studio (0.3), and quality checks, smarter automatic edits and optional local AI analysis (0.4), and 0.5 adds a visual studio in the browser, OpenTimelineIO import and export, proxies, transparent and image-sequence media, integration contracts, a command line, and optional speaker diarization with narration timing. See the [roadmap](ROADMAP.md).
+> **Status: 0.6 ("Complete toolset and production readiness").** The core editing, analysis, planning and export pipeline works end to end. Earlier releases added transcription, captions and narration (0.2), the audio and colour studio (0.3), quality checks, smarter automatic edits and optional local AI analysis (0.4), and the browser studio, OpenTimelineIO interchange, proxies, integration contracts, a command line and optional speaker diarization (0.5). 0.6 adds the remaining tools from the brief: loudness normalisation and mixing, cut suggestions, fast previews, project packages and video summaries. It also adds a render cache with incremental previews, 17 production skills for agents, licence tracking per asset, and optional object and face detection. See the [roadmap](ROADMAP.md).
 
 ## Requirements
 

@@ -56,7 +56,7 @@ Moved to later milestones: crops that pan within a shot (needs keyframed positio
 - Done: narration synced to scenes (in `build_demo_project`: scenes lengthen to fit the spoken narration) and `synchronize_narration` for any narration track (to markers, shot changes or given times, with optional speed-up within a limit)
 - Done: speaker diarization through an optional sherpa-onnx adapter (`detect_speakers`, `rename_speakers`): speaker turns as AI interpretations, speaker-labelled transcripts, search by speaker, speakers in VTT and ASS captions, model licences recorded and non-commercial licences flagged
 
-## 0.6: Complete toolset and production readiness (in progress)
+## 0.6: Complete toolset and production readiness (done)
 
 Closes the remaining gaps against the original brief: the tools it lists that do not exist yet, the performance work, and the production skills.
 

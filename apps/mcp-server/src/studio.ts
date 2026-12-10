@@ -5,7 +5,7 @@ import type { DashboardController } from "./dashboard/controller.js";
 import { StudioHub } from "./dashboard/hub.js";
 
 export const SERVER_NAME = "video-studio-mcp";
-export const SERVER_VERSION = "0.5.0";
+export const SERVER_VERSION = "0.6.0";
 
 /**
  * Long-lived services shared by every MCP connection in this process.
