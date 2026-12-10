@@ -114,6 +114,14 @@ export const systemTools: ToolModule = (server, studio) => {
               transparent_media: "ProRes 4444 and VP9 WebM with alpha are read with their transparency (VP8/VP9 through libvpx)",
               proxies: { tool: "generate_proxy", used_by: ["render_frame", "render_segment"], never_used_by: "render_video and measurements" }
             },
+            integrations: {
+              contracts: "docs/integrations.md; JSON Schemas in packages/integration-sdk/schemas",
+              artifact_manifest: { tool: "import_artifacts", format: "video_studio.artifacts v1", producers: "motion-graphics-mcp, Blender, 2D animation tools, or by hand", records: "producer, item id, editable source project (never opened)" },
+              demo_pilot: { tool: "build_demo_project", format: "demo_pilot.submission v1", narration: "spoken per scene with a configured Piper voice, scenes lengthened to fit; captions only without one" },
+              delivery: { tool: "deliver_project", format: "video_studio.delivery v1", contents: ["video (validated)", "srt/vtt", "thumbnail", "otio", "asset manifest"] },
+              external_servers_required: false,
+              cli: "video-studio (apps/cli): the same tools from scripts"
+            },
             quality: { tool: "run_quality_check", checks: "timeline (gaps, short clips, upscaling, framing, frame rate, speed, gain, transitions, A/V sync, subtitles) and rendered file (export validation, stream lengths, black, frozen and blurry frames, audio)", visual_review: "contact sheet for the agent; the server does not judge the frames" },
             reports: [
               { tool: "audio_quality_report", measures: "clipping, true peak, loudness, noise floor, DC offset, channel balance, silence, level consistency", provenance: "measured; issue thresholds heuristic" },

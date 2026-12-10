@@ -49,6 +49,9 @@
     },
     {
       "path": "../../packages/exporters"
+    },
+    {
+      "path": "../../packages/integration-sdk"
     }
   ]
 }

@@ -1,0 +1,22 @@
+{
+  "name": "@video-studio/integration-sdk",
+  "version": "0.1.0",
+  "description": "Versioned artifact contracts for tools that hand media to Video Studio (motion graphics, 3D and 2D renders, Demo Pilot) and the delivery it returns.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "schemas"
+  ],
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
+}

@@ -13,6 +13,7 @@ export default defineConfig({
       "@video-studio/edit-planner": pkg("edit-planner"),
       "@video-studio/subtitle-engine": pkg("subtitle-engine"),
       "@video-studio/exporters": pkg("exporters"),
+      "@video-studio/integration-sdk": pkg("integration-sdk"),
       "@video-studio/visual-qa": pkg("visual-qa"),
       "@video-studio/ai-analysis": pkg("ai-analysis"),
       "@video-studio/whisper": pkg("whisper", "integrations"),

@@ -1,0 +1,25 @@
+{
+  "format": "video_studio.artifacts",
+  "version": 1,
+  "producer": { "name": "motion-graphics-mcp", "version": "0.1.0" },
+  "items": [
+    {
+      "id": "lower-third-host",
+      "role": "lower_third",
+      "file": "renders/lower-third-host.mov",
+      "alpha": true,
+      "source_project": { "path": "projects/lower-thirds.json", "application": "motion-graphics-mcp", "scene": "Host name" },
+      "license": { "spdx": "LicenseRef-Proprietary", "notes": "Made for this video" },
+      "placement": { "marker": "Host intro", "offset": 0.5, "duration": 4, "fade_in": 0.3, "fade_out": 0.3 }
+    },
+    {
+      "id": "product-spin",
+      "role": "3d_render",
+      "sequence": { "first_frame": "renders/spin/spin_0001.png", "frame_rate": 24 },
+      "alpha": true,
+      "source_project": { "path": "blender/product.blend", "application": "blender", "version": "4.2", "scene": "Turntable" },
+      "placement": { "at": 12, "track": "Graphics", "fit": "contain", "scale": 0.6, "offset_x": 420 }
+    },
+    { "id": "logo", "role": "logo", "file": "renders/logo.png", "alpha": true }
+  ]
+}

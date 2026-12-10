@@ -1,0 +1,23 @@
+{
+  "format": "demo_pilot.submission",
+  "version": 1,
+  "title": "Creating an invoice",
+  "recordings": [{ "id": "rec1", "file": "recordings/dashboard.mov", "label": "Dashboard" }],
+  "screenshots": [{ "id": "settings", "file": "screens/settings.png", "caption": "Settings page" }],
+  "interactions": [
+    { "recording_id": "rec1", "at": 3.2, "kind": "click", "label": "New invoice", "x": 1180, "y": 96 },
+    { "recording_id": "rec1", "at": 7.8, "kind": "type", "label": "Customer name" },
+    { "recording_id": "rec1", "at": 12.1, "kind": "screen_change", "label": "Invoice preview" }
+  ],
+  "features": [{ "id": "create", "title": "Create an invoice", "description": "Start from the dashboard and fill in the customer." }],
+  "storyboard": [
+    { "id": "intro", "feature_id": "create", "source": { "recording_id": "rec1", "start": 2, "end": 9 }, "title": "Create an invoice", "narration": "Click New invoice. Type the customer's name and the form fills in their details." },
+    { "id": "preview", "source": { "recording_id": "rec1", "start": 11.5, "end": 16 }, "narration": "The preview shows exactly what your customer will receive.", "transition": "cross_dissolve" },
+    { "id": "settings", "source": { "screenshot_id": "settings", "duration": 3 }, "narration": "Change the template any time in Settings.", "transition": "dip_to_black" }
+  ],
+  "narration": { "voice_id": "en_US-lessac-medium", "speed": 1, "padding": 0.4 },
+  "motion_graphics": [
+    { "id": "title-card", "role": "title", "file": "graphics/title.mov", "alpha": true, "placement": { "scene": "intro", "offset": 0.3, "duration": 3, "fade_in": 0.3, "fade_out": 0.3 } }
+  ],
+  "output": { "preset": "product_demo", "captions": true, "burn_in": false, "thumbnail_at": 4 }
+}

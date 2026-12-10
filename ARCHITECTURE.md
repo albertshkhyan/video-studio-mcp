@@ -4,6 +4,7 @@ video-studio-mcp keeps one canonical project per edit and treats every output as
 
 ```
  MCP client ──stdio──▶ apps/mcp-server ──▶ ProjectStore (JSON on disk, undo history)
+ apps/cli ─────stdio──▶ (same server, spawned as a child process)
                          │                    ▲
                          │   pure edits       │
                          ├──▶ packages/timeline (operations on VideoProject)
@@ -14,6 +15,8 @@ video-studio-mcp keeps one canonical project per edit and treats every output as
                          │
                          ├──▶ packages/visual-qa (timeline and rendered-file checks, reports)
                          ├──▶ packages/ai-analysis (OCR merging, prompts, answer checks, search)
+                         ├──▶ packages/exporters (OpenTimelineIO in and out)
+                         ├──▶ packages/integration-sdk (artifact, Demo Pilot and delivery contracts)
                          │
                          ├──▶ integrations/whisper   ──▶ whisper-cli  (optional, separate process)
                          ├──▶ integrations/piper     ──▶ piper        (optional, separate process)
@@ -36,12 +39,14 @@ video-studio-mcp keeps one canonical project per edit and treats every output as
 | `edit-planner` | Builds inspectable `EditPlan`s (remove silence, remove words, keep transcript segments, snap to beats, jump cuts, repeated takes, highlights), B-roll suggestions and reframing maths, and applies selected operations | project-schema, timeline |
 | `visual-qa` | Deterministic checks of a timeline and of a rendered file, and the JSON/Markdown report | core, media-engine, project-schema, timeline |
 | `exporters` | OpenTimelineIO: `toOtio` writes a project; `parseOtio` reads an untrusted document (sizes capped, every field checked) and `buildTimeline` turns it into tracks, reporting what has no equivalent. Pure functions; media is resolved by the caller | project-schema, timeline |
+| `integration-sdk` | The file contracts other tools use (artifact manifest, Demo Pilot submission, delivery manifest) as Zod schemas and generated JSON Schemas, plus the pure parts of using them: demo scene planning (lengths, held frames, caption chunks, markers) and placement resolution. Producers can depend on it alone | zod |
 | `ai-analysis` | Engine-independent AI analysis: merging OCR samples into segments, prompts and checks for model answers, lexical content search | none |
 | `integrations/tesseract` | Runs Tesseract on extracted frames and parses its TSV into lines with confidence | core |
 | `integrations/ollama` | Minimal client for a local Ollama server: loopback only, size-capped answers, JSON output | core |
 | `integrations/whisper` | Runs whisper.cpp on extracted 16 kHz audio and parses its JSON into transcripts (words, sentences, confidence) | core, media-engine |
 | `integrations/piper` | Lists configured voices with their licences and synthesises speech with Piper, then sets pace and loudness with FFmpeg | core, media-engine |
 | `apps/mcp-server` | MCP tools, resources and prompts; turns agent input (seconds, snake_case) into engine calls (ticks) | all of the above |
+| `apps/cli` | The `video-studio` command: spawns the server over stdio and calls its tools, following jobs to the end. No editing logic | @modelcontextprotocol/client, video-studio-mcp |
 
 Modules from the target layout, such as the audio engine and color engine, are added once they have real work to do. They are not created as empty packages.
 
@@ -114,6 +119,14 @@ With `motion: "follow"` the interest is measured every `follow_interval` seconds
 **Proxies.** `generate_proxy` writes H.264 copies at a chosen height with every frame kept and the same length and audio, so timings match. `render_frame` and `render_segment` read a proxy when its file exists and it is at least about as tall as the preview; crops are scaled to the proxy's size. `render_video` and every measurement read the originals. Relinking drops the proxy; assets with transparency get none, as H.264 would lose it.
 
 **Transparency.** With `alpha` set (ProRes 4444 in MOV/MKV, VP9 in WebM/MKV, PNG sequences) the canvas starts transparent and stays so wherever no clip covers it. FFmpeg's own VP8/VP9 decoders drop WebM alpha, so assets whose probe reports alpha (`alpha_mode`) are decoded with libvpx. GIFs use a two-pass palette (`palettegen` on frame differences, `paletteuse` with Bayer dithering) at rates GIF can time exactly.
+
+## Integrations
+
+Specialised tools (motion graphics, Blender, 2D animation, Demo Pilot) stay separate programs. They exchange files described by versioned JSON contracts in `packages/integration-sdk`; the full reference is [docs/integrations.md](docs/integrations.md). Video Studio never calls them, and nothing in the core needs them.
+
+- **`import_artifacts`** reads an artifact manifest (size-capped, schema-checked), imports each item like `import_media` or `import_image_sequence` with its licence and an `origin` (producer, item id, role, the editable source project), and optionally places it. A placement anchors to seconds or to a timeline marker, so a graphic follows an edit point; the default track depends on the role. Failures are per item.
+- **`build_demo_project`** turns a Demo Pilot submission into a new project in one job. `planDemo` (pure) decides scenes from the storyboard, else feature ranges, else whole media; narration is spoken first (Piper, if a licensed voice is configured) so each scene can be lengthened to fit it, with a held last frame for recordings. One `mutate` then builds the Demo, Narration, Captions and Titles tracks, transitions, markers for features and interactions, and the motion graphics, so the build is one undo step.
+- **`deliver_project`** renders, validates with ffprobe, writes SRT/VTT, a thumbnail and the OTIO timeline into a new folder, and lists everything in `delivery.json`, itself checked against `DeliveryManifestSchema` before it is written.
 
 ## Quality checks
 

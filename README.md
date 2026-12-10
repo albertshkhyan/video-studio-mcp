@@ -45,6 +45,7 @@ npm run smoke:audio-color # beats and cutting to music, audio QA, audio effects,
 npm run smoke:editing # quality checks, plan strategies, reframing, optional OCR and local models
 npm run smoke:motion  # transitions, keyframes, masks, Ken Burns, speed ramps, tracking, following reframes (frames are measured)
 npm run smoke:interchange # GIF, PNG sequence and transparent exports, proxies, image sequences, OpenTimelineIO round trip
+npm run smoke:integrations # artifact manifests, a Demo Pilot submission built and delivered, the CLI
 ```
 
 `smoke:speech` needs whisper.cpp with a model and macOS `say` (to make a speech clip); it skips otherwise. Piper is replaced by a stub there, so it checks the narration contract, not voice quality.
@@ -114,6 +115,7 @@ Relative paths in the config file are resolved from the config file's folder, an
 | Speech and captions | `transcribe_audio` `get_transcript` `search_transcript` `generate_subtitles` `apply_caption_style` `translate_subtitles` (local model) `remove_fillers` `list_voices` `generate_narration` `apply_audio_ducking` |
 | Rendering | `render_frame` `render_segment` (both use proxies when present) `render_video` `get_render_status` `cancel_render` `validate_export` |
 | Interchange | `export_timeline` (OpenTimelineIO, JSON, SRT, VTT, ASS) `import_timeline` (OpenTimelineIO from Resolve, Kdenlive, Premiere via adapters, or this studio) |
+| Integrations | `import_artifacts` (renders from motion-graphics tools, Blender, 2D animation, with placement by time or marker) `build_demo_project` (Demo Pilot submissions: scenes, narration, captions, markers) `deliver_project` (video, subtitles, thumbnail, OTIO and `delivery.json` in one folder) |
 | System | `list_capabilities` `check_dependencies` `get_system_resources` `get_license_report` `get_diagnostics` |
 
 The server also offers:
@@ -135,6 +137,8 @@ The server also offers:
 
 **OpenTimelineIO:** exports write the long-standing OTIO schemas every adapter reads (checked by loading the files with OpenTimelineIO 0.18.1, which is not a dependency). Other editors see tracks, cuts, gaps, speed changes, dissolves and markers; transforms, effects, keyframes, subtitle tracks and exact transition types travel in `metadata.video_studio`, so a round trip through this studio is lossless. On import, anything without an equivalent (nested stacks, reverse or freeze speed, other editors' effects, missing or remote media) is listed in the warnings, never approximated.
 
+**Integrations:** other tools hand over renders through documented JSON files, not live connections, and none of them is needed for anything else. See [docs/integrations.md](docs/integrations.md) for the artifact manifest, the Demo Pilot submission and the delivery manifest. JSON Schemas are in `packages/integration-sdk/schemas` and examples in `examples/integrations`.
+
 ### Example session
 
 > "Import ~/Movies/interview.mov, cut the pauses longer than half a second, and export it for YouTube."
@@ -151,10 +155,28 @@ The agent runs these tools in order:
 8. `render_frame` around a few cuts, so the agent can check them visually.
 9. `render_video` with the `youtube_1080p` preset. The result includes the ffprobe validation report.
 
+## Command line
+
+`video-studio` (in `apps/cli`) starts the same server and calls its tools, for scripts and CI. It contains no editing logic of its own.
+
+```bash
+npx video-studio tools                                  # list the tools
+npx video-studio describe render_video                  # a tool's input schema
+npx video-studio call inspect_media '{"path":"/Users/me/Movies/a.mov"}'
+npx video-studio render proj_ab12cd34ef56 --preset youtube_1080p --out out/final.mp4
+npx video-studio demo submission.json --deliver out/demo
+npx video-studio artifacts proj_ab12cd34ef56 renders/artifacts.json
+npx video-studio import-otio edit.otio --name "From Resolve"
+npx video-studio export-otio proj_ab12cd34ef56 --out out/edit.otio
+```
+
+Jobs are followed until they finish; Ctrl-C cancels them. `--no-wait` returns the job id instead. Settings come from the same config file and environment variables as the server. Exit codes: 0 success, 1 tool error, 2 usage error.
+
 ## Repository layout
 
 ```
 apps/mcp-server        MCP server (tools, resources, prompts)
+apps/cli               `video-studio` command: a thin MCP client of the server
 packages/project-schema  Versioned project format (Zod), time maths, effect catalog
 packages/timeline        Editing operations, undo/redo (pure functions, no I/O)
 packages/core            Config, path guard, safe subprocesses, jobs, project store
@@ -163,14 +185,16 @@ packages/media-engine    FFmpeg: probe, filter-graph compiler, render, burn-in, 
 packages/edit-planner    Edit plans (silence, words, transcript segments, beats, jump cuts, retakes, highlights), B-roll suggestions, reframing maths
 packages/visual-qa       Quality checks of timelines and rendered files, reports
 packages/exporters       OpenTimelineIO export and import (pure functions, untrusted input checked)
+packages/integration-sdk Integration contracts (artifact manifest, Demo Pilot submission, delivery), JSON Schemas, demo planning
 packages/ai-analysis     Engine-independent AI analysis: OCR merging, prompts and answer checks, content search
 integrations/whisper     whisper.cpp adapter (transcription)
 integrations/piper       Piper adapter (narration)
 integrations/tesseract   Tesseract adapter (OCR)
 integrations/ollama      Local Ollama client (loopback only)
-scripts/                 Fixture generator
+scripts/                 Fixture and JSON Schema generators
 tests/                   Engine integration tests against real FFmpeg
-docs/                    Design notes (colour management)
+examples/integrations    Example artifact manifest and Demo Pilot submission
+docs/                    Design notes (colour management, integration contracts)
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the design, [SECURITY.md](SECURITY.md) for the threat model, and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for licensing.

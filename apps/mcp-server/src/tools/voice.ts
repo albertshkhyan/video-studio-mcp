@@ -1,13 +1,11 @@
-import path from "node:path";
 import * as z from "zod/v4";
-import { StudioError, ensureDir, toStudioError } from "@video-studio/core";
-import { buildAsset } from "@video-studio/media-engine";
-import { requireVoice, synthesize } from "@video-studio/piper";
+import { StudioError, toStudioError } from "@video-studio/core";
+import { requireVoice } from "@video-studio/piper";
 import type { Asset, Ticks, VideoProject } from "@video-studio/project-schema";
-import { type EditTools, addClip, applyDucking, createTrack, randomId, requireTrack, sourceRangeToTimeline } from "@video-studio/timeline";
+import { type EditTools, addClip, applyDucking, createTrack, requireTrack, sourceRangeToTimeline } from "@video-studio/timeline";
 import { engineStatus } from "../engines.js";
-import type { Studio } from "../studio.js";
-import { ExpectedRevision, Seconds, WaitSeconds, checkRevision, jobView, respond, sec, slug, stamp, ticks, waitForJob } from "../util.js";
+import { speak } from "../importing.js";
+import { ExpectedRevision, Seconds, WaitSeconds, checkRevision, jobView, respond, sec, ticks, waitForJob } from "../util.js";
 import { projectHeader } from "../views.js";
 import { ProjectId } from "./project.js";
 import { EDIT, READ_ONLY, type ToolModule } from "./shared.js";
@@ -16,7 +14,7 @@ const NARRATION_NOTE =
   "Narration is synthetic speech from locally configured Piper voice models only. Voice cloning or imitating a real person is not supported. Disclose synthetic voices where platforms require it.";
 
 export const voiceTools: ToolModule = (server, studio) => {
-  const { store, jobs, ffmpeg, config } = studio;
+  const { store, jobs, config } = studio;
 
   server.registerTool(
     "list_voices",
@@ -74,31 +72,10 @@ Then: apply_audio_ducking to lower music under the narration. ${NARRATION_NOTE}`
           "media",
           `Narration (${voice.id}, ${args.segments.length} segment(s))`,
           async (jctx) => {
-            const dir = await ensureDir(store.artifactDir(project.id, "audio"));
-            const now = new Date().toISOString();
             const assets: Asset[] = [];
             for (const [i, seg] of args.segments.entries()) {
               jctx.progress(i / args.segments.length, `Speaking segment ${i + 1} of ${args.segments.length}`);
-              const file = path.join(dir, `narration-${slug(voice.id)}-${stamp()}-${String(i + 1).padStart(3, "0")}-${randomId("f", 6).slice(2)}.wav`);
-              await synthesize(ffmpeg, config.engines.piper, voice.id, seg.text, file, { speed: args.speed, loudnessLufs: args.loudness_lufs, signal: jctx.signal });
-              assets.push(
-                await buildAsset(
-                  ffmpeg,
-                  file,
-                  {
-                    id: randomId("asset"),
-                    now,
-                    name: `Narration ${i + 1}: ${seg.text.slice(0, 60)}`,
-                    maxBytes: config.limits.maxImportBytes,
-                    license: {
-                      spdx: voice.license,
-                      ...(voice.attribution ? { attribution: voice.attribution } : {}),
-                      notes: `Synthetic speech generated locally with Piper voice "${voice.id}" (${path.basename(voice.model)}). The voice model licence applies.`
-                    }
-                  },
-                  jctx.signal
-                )
-              );
+              assets.push(await speak(studio, project.id, voice, seg.text, { index: i, speed: args.speed, loudnessLufs: args.loudness_lufs, signal: jctx.signal }));
             }
             jctx.progress(0.95, "Placing narration");
             // Import first, as its own edit, so the audio is kept even if placement is refused.

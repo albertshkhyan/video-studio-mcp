@@ -227,7 +227,7 @@ try {
   await call("remove_clip", { project_id: P, clip_id: (await call("get_timeline", { project_id: P })).data.tracks.find((t) => t.track_id === V2).clips[0].clip_id });
   const gap = await job("import_image_sequence", { project_id: P, first_frame: path.join(gapDir, "g_001.png"), frame_rate: 24 });
   assert.equal(gap.frames, 4);
-  assert.match(JSON.stringify(gap.result.warnings), /Frame 5 is missing/);
+  assert.match(JSON.stringify(gap.result.warnings), /Frame 5 of g_%03d\.png is missing.*only 1-4 were imported/);
   await call("import_image_sequence", { project_id: P, first_frame: path.join(work, "red.png"), frame_rate: 24 }, { expectError: true, match: /numbered frame/ });
   await call("import_image_sequence", { project_id: P, first_frame: "/etc/hosts1.png", frame_rate: 24 }, { expectError: true, match: /not exist|outside/ });
 

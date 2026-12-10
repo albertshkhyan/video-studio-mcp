@@ -1,5 +1,41 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { StudioError } from "./errors.js";
+
+/** Children still running, so none outlives this process. */
+const live = new Set<ChildProcess>();
+let exitHookInstalled = false;
+
+/** Number of subprocesses started by runProcess that have not exited yet. */
+export function runningProcessCount(): number {
+  return live.size;
+}
+
+/**
+ * SIGKILL every subprocess still running. Runs on process exit, because a child that
+ * ignores SIGTERM (FFmpeg stuck inside a filter graph) would otherwise be orphaned.
+ */
+export function killRunningProcesses(): number {
+  let n = 0;
+  for (const child of live) {
+    try {
+      if (child.kill("SIGKILL")) n++;
+    } catch {
+      // Already gone.
+    }
+  }
+  live.clear();
+  return n;
+}
+
+function track(child: ChildProcess): void {
+  if (!exitHookInstalled) {
+    exitHookInstalled = true;
+    process.once("exit", killRunningProcesses);
+  }
+  live.add(child);
+  child.once("close", () => live.delete(child));
+  child.once("error", () => live.delete(child));
+}
 
 export interface RunOptions {
   timeoutMs: number;
@@ -93,6 +129,7 @@ export function runProcess(command: string, args: readonly string[], options: Ru
       reject(new StudioError("dependency_missing", `Could not start ${command}: ${(error as Error).message}`));
       return;
     }
+    track(child);
 
     let stdout = "";
     let stdoutTruncated = false;

@@ -1,0 +1,24 @@
+{
+  "name": "video-studio-cli",
+  "version": "0.5.0",
+  "description": "Command line for video-studio-mcp: scripted renders, deliveries, demos and timeline exchange through the same MCP tools.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "video-studio": "dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20.3"
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "^2.5.0",
+    "video-studio-mcp": "0.5.0"
+  }
+}

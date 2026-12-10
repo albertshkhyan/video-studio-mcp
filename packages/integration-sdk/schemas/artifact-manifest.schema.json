@@ -1,0 +1,277 @@
+{
+  "title": "Video Studio artifact manifest v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "format": {
+      "type": "string",
+      "const": "video_studio.artifacts"
+    },
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "producer": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "e.g. \"motion-graphics-mcp\", \"blender\""
+        },
+        "version": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "tool": {
+          "description": "Tool or operator that wrote the manifest",
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "created_at": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "items": {
+      "minItems": 1,
+      "maxItems": 200,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9_.-]+$",
+            "description": "Identifier, unique within the file"
+          },
+          "role": {
+            "default": "other",
+            "type": "string",
+            "enum": [
+              "title",
+              "lower_third",
+              "overlay",
+              "motion_graphic",
+              "3d_render",
+              "animation",
+              "sprite",
+              "broll",
+              "background",
+              "logo",
+              "other"
+            ]
+          },
+          "label": {
+            "description": "Asset name; default is the file name",
+            "type": "string",
+            "maxLength": 256
+          },
+          "file": {
+            "description": "A video, image or audio file",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "sequence": {
+            "description": "A numbered image sequence; frames are counted from first_frame until one is missing",
+            "type": "object",
+            "properties": {
+              "first_frame": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "description": "Absolute path, or relative to the manifest's folder"
+              },
+              "frame_rate": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 240
+                  },
+                  {
+                    "type": "string",
+                    "maxLength": 32,
+                    "pattern": "^\\d+(\\/\\d+)?$"
+                  }
+                ],
+                "description": "e.g. 24, 29.97 or \"30000/1001\""
+              }
+            },
+            "required": [
+              "first_frame",
+              "frame_rate"
+            ],
+            "additionalProperties": false
+          },
+          "alpha": {
+            "description": "Whether the producer rendered transparency; the probe decides, a mismatch is reported",
+            "type": "boolean"
+          },
+          "source_project": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "description": "Absolute path, or relative to the manifest's folder"
+              },
+              "application": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "description": "e.g. \"blender\", \"motion-graphics-mcp\", \"after-effects\""
+              },
+              "version": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "scene": {
+                "description": "Scene, composition or template inside it",
+                "type": "string",
+                "maxLength": 256
+              },
+              "notes": {
+                "type": "string",
+                "maxLength": 2000
+              }
+            },
+            "required": [
+              "path",
+              "application"
+            ],
+            "additionalProperties": false,
+            "description": "Reference to the editable project the render came from"
+          },
+          "license": {
+            "type": "object",
+            "properties": {
+              "spdx": {
+                "description": "SPDX id, e.g. \"CC-BY-4.0\" or \"LicenseRef-Proprietary\"",
+                "type": "string",
+                "maxLength": 64
+              },
+              "attribution": {
+                "type": "string",
+                "maxLength": 1000
+              },
+              "source_url": {
+                "type": "string",
+                "maxLength": 2000
+              },
+              "notes": {
+                "type": "string",
+                "maxLength": 2000
+              }
+            },
+            "additionalProperties": false,
+            "description": "Licence and attribution, carried into get_license_report and the delivery"
+          },
+          "placement": {
+            "type": "object",
+            "properties": {
+              "at": {
+                "description": "Timeline time",
+                "type": "number",
+                "minimum": 0,
+                "maximum": 86400
+              },
+              "marker": {
+                "description": "Label of a timeline marker to start at (first match)",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "scene": {
+                "description": "Demo storyboard scene id to start at (build_demo_project only)",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_.-]+$"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Seconds after the anchor",
+                "type": "number",
+                "minimum": -3600,
+                "maximum": 3600
+              },
+              "duration": {
+                "description": "Default: the media's length (stills: 5 s)",
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 86400
+              },
+              "track": {
+                "description": "Video track name; created above the others if missing (default \"Graphics\")",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "fit": {
+                "description": "Default: none for overlays with transparency, else contain",
+                "type": "string",
+                "enum": [
+                  "contain",
+                  "cover",
+                  "stretch",
+                  "none"
+                ]
+              },
+              "scale": {
+                "type": "number",
+                "minimum": 0.01,
+                "maximum": 10
+              },
+              "offset_x": {
+                "description": "Pixels from the centre",
+                "type": "number",
+                "minimum": -16384,
+                "maximum": 16384
+              },
+              "offset_y": {
+                "type": "number",
+                "minimum": -16384,
+                "maximum": 16384
+              },
+              "fade_in": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 30
+              },
+              "fade_out": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 30
+              }
+            },
+            "additionalProperties": false,
+            "description": "Where to put the item on the timeline; leave out to import only"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "format",
+    "version",
+    "producer",
+    "items"
+  ],
+  "additionalProperties": false,
+  "description": "Rendered media handed to Video Studio by another tool"
+}

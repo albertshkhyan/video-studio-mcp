@@ -698,12 +698,14 @@ export function compileProject(project: VideoProject, options: CompileOptions, f
       mixLabels.push(label);
     });
     const canvas = t(canvasDuration);
+    // Padding and silence are always given a length. An endless apad or anullsrc cut by a
+    // later atrim intermittently leaves FFmpeg (seen with 9.0.2) spinning after the end.
     if (mixLabels.length === 0) {
-      graph.push(`anullsrc=r=${sampleRate}:cl=${layout},atrim=end=${canvas}[amixed]`);
+      graph.push(`anullsrc=r=${sampleRate}:cl=${layout}:d=${canvas},atrim=end=${canvas}[amixed]`);
     } else if (mixLabels.length === 1) {
-      graph.push(`[${mixLabels[0]}]apad,atrim=end=${canvas}[amixed]`);
+      graph.push(`[${mixLabels[0]}]apad=whole_dur=${canvas},atrim=end=${canvas}[amixed]`);
     } else {
-      graph.push(`${mixLabels.map((l) => `[${l}]`).join("")}amix=inputs=${mixLabels.length}:normalize=0:dropout_transition=0:duration=longest,apad,atrim=end=${canvas}[amixed]`);
+      graph.push(`${mixLabels.map((l) => `[${l}]`).join("")}amix=inputs=${mixLabels.length}:normalize=0:dropout_transition=0:duration=longest,apad=whole_dur=${canvas},atrim=end=${canvas}[amixed]`);
     }
     const master: string[] = [`atrim=start=${trimStart}:end=${trimEnd}`, "asetpts=PTS-STARTPTS"];
     // Nothing audible: generated silence has no loudness, and loudnorm turns it into NaN.

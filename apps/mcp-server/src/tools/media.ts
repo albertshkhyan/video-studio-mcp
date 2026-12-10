@@ -1,8 +1,9 @@
 import path from "node:path";
 import * as z from "zod/v4";
 import { StudioError, ensureDir } from "@video-studio/core";
-import { buildAsset, contactSheet, encodeSequence, extractAudio, extractFrame, findSequence, makeProxy, probeMedia, sampleTimes, waveform } from "@video-studio/media-engine";
-import { type Asset, LicenseInfoSchema, parseRational } from "@video-studio/project-schema";
+import { buildAsset, contactSheet, extractAudio, extractFrame, makeProxy, probeMedia, sampleTimes, waveform } from "@video-studio/media-engine";
+import { type Asset, LicenseInfoSchema } from "@video-studio/project-schema";
+import { frameRateFrom, licenseFrom, prepareSequence, sequenceAsset } from "../importing.js";
 import { randomId, requireAsset } from "@video-studio/timeline";
 import { type ImageRef, Seconds, WaitSeconds, jobView, respond, sec, ticks, waitForJob } from "../util.js";
 import { assetView } from "../views.js";
@@ -175,7 +176,7 @@ Next: add_clip with the returned asset_id.`,
         }
         await store.mutate(project_id, `Relink ${old.name}`, (draft) => {
           const i = draft.assets.findIndex((a) => a.id === old.id);
-          draft.assets[i] = { ...fresh, importedAt: old.importedAt };
+          draft.assets[i] = { ...fresh, importedAt: old.importedAt, ...(old.origin ? { origin: old.origin } : {}) };
         });
         return { data: { project_id, relinked: assetView(fresh), same_content: same } };
       })
@@ -447,57 +448,26 @@ Give the first frame; the following numbers in the same folder are counted until
     async (args, ctx) =>
       respond(async () => {
         const project = await store.load(args.project_id);
-        const rate =
-          typeof args.frame_rate === "number"
-            ? Number.isInteger(args.frame_rate)
-              ? { num: args.frame_rate, den: 1 }
-              : { num: Math.round(args.frame_rate * 1000), den: 1000 }
-            : parseRational(args.frame_rate);
-        if (!rate || rate.num / rate.den > 240 || rate.num / rate.den < 1) throw new StudioError("invalid_input", `Frame rate "${args.frame_rate}" is not usable.`, 'Use a number from 1 to 240, or a ratio like "30000/1001".');
-        const first = await guard.readableFile(args.first_frame, "First frame");
-        const seq = await findSequence(first, (f) => guard.readableFile(f, "Frame"));
-        if (seq.totalBytes > config.limits.maxImportBytes) {
-          throw new StudioError("unsupported", `The frames add up to ${(seq.totalBytes / 1024 ** 3).toFixed(1)} GiB, above the configured import limit.`, "Raise limits.maxImportBytes in video-studio.config.json.");
-        }
+        const rate = frameRateFrom(args.frame_rate);
+        const prepared = await prepareSequence(studio, args.first_frame, ctx.mcpReq.signal);
+        const { seq } = prepared;
         const same = project.assets.find((a) => a.derivedFrom?.pattern === seq.pattern && a.derivedFrom.firstFrame === seq.firstFrame && a.derivedFrom.frames === seq.frames);
         if (same) return { data: { project_id: args.project_id, already_present: assetView(same), note: "This sequence is already in the project; reusing it." } };
-        const probe = await probeMedia(ffmpeg, first, ctx.mcpReq.signal);
-        const still = probe.media.streams.find((st) => st.type === "video");
-        if (probe.kind !== "image" || !still?.width || !still.height) throw new StudioError("unsupported", `${path.basename(first)} is not a still image FFmpeg can read.`);
-
-        const dir = await ensureDir(store.artifactDir(project.id, "media"));
-        const output = path.join(dir, `${seq.prefix.replace(/[^A-Za-z0-9_-]+/g, "_").slice(0, 60) || "sequence"}-${randomId("s", 8).slice(2)}.mkv`);
-        const warnings: string[] = [];
-        if (seq.gapAfter !== undefined) warnings.push(`Frame ${seq.gapAfter + 1} is missing but later frames exist; only ${seq.firstFrame}-${seq.gapAfter} were imported. Import the rest from the frame after the gap.`);
+        const license = licenseFrom(args.license);
         const job = jobs.submit(
           "media",
           `Import sequence ${path.basename(seq.pattern)} (${seq.frames} frames)`,
           async (jctx) => {
-            await encodeSequence(ffmpeg, seq, output, rate, { signal: jctx.signal, onProgress: (f) => jctx.progress(0.95 * f, "Converting frames") });
-            const asset = await buildAsset(
-              ffmpeg,
-              output,
-              {
-                id: randomId("asset"),
-                now: new Date().toISOString(),
-                name: args.name ?? path.basename(seq.pattern),
-                maxBytes: Number.MAX_SAFE_INTEGER,
-                ...(args.license ? { license: LicenseInfoSchema.parse({ spdx: args.license.spdx, attribution: args.license.attribution, sourceUrl: args.license.source_url, notes: args.license.notes }) } : {})
-              },
-              jctx.signal
-            );
-            asset.derivedFrom = { kind: "image_sequence", pattern: seq.pattern, firstFrame: seq.firstFrame, frames: seq.frames, frameRate: rate, codec: still.codec ?? "unknown" };
-            const got = asset.media.streams.find((st) => st.type === "video");
-            if (asset.kind !== "video" || !got) throw new StudioError("process_failed", "The converted sequence did not probe as video.");
+            const asset = await sequenceAsset(studio, project.id, prepared, rate, { name: args.name, license }, { signal: jctx.signal, onProgress: (f) => jctx.progress(0.95 * f, "Converting frames") });
             await store.mutate(args.project_id, `Import sequence ${asset.name}`, (draft) => {
               draft.assets.push(asset);
             });
-            return { asset: assetView(asset), frames: seq.frames, first_frame: seq.firstFrame, ...(warnings.length ? { warnings } : {}) };
+            return { asset: assetView(asset), frames: seq.frames, first_frame: seq.firstFrame, ...(prepared.warnings.length ? { warnings: prepared.warnings } : {}) };
           },
           { projectId: project.id, params: { pattern: seq.pattern, frames: seq.frames } }
         );
         const record = await waitForJob(jobs, job.id, args.wait_seconds, ctx.mcpReq.signal);
-        return { data: { ...jobView(record), pattern: seq.pattern, frames: seq.frames, size: `${still.width}x${still.height}`, has_alpha: Boolean(still.hasAlpha) } };
+        return { data: { ...jobView(record), pattern: seq.pattern, frames: seq.frames, size: prepared.size, has_alpha: prepared.hasAlpha } };
       })
   );
 };

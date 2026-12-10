@@ -10,12 +10,17 @@ video-studio-mcp is licensed under Apache-2.0. This file lists what it depends o
 | `@modelcontextprotocol/core` | Apache-2.0 | MCP SDK core (dependency of the server SDK) |
 | `@opentelemetry/api` | Apache-2.0 | Tracing API (dependency of the server SDK) |
 | `zod` | MIT | Schema validation |
+| `@modelcontextprotocol/client` | Apache-2.0 | MCP client SDK, used by the `video-studio` CLI (`apps/cli`) and the smoke tests |
+| `cross-spawn`, `path-key`, `shebang-command`, `shebang-regex` | MIT | Process spawning (dependencies of the client SDK) |
+| `which`, `isexe` | ISC | Executable lookup (dependencies of the client SDK) |
+| `eventsource`, `eventsource-parser`, `jose`, `pkce-challenge` | MIT | HTTP transport and OAuth support in the client SDK; the CLI uses stdio only and never loads them for a network connection |
+
+The server package (`apps/mcp-server`) does not depend on the client SDK. Only the CLI does.
 
 ## Development dependencies
 
 | Package | Licence |
 |---|---|
-| `@modelcontextprotocol/client` | Apache-2.0 |
 | `typescript` | Apache-2.0 |
 | `vitest` | MIT |
 | `@types/node` | MIT |

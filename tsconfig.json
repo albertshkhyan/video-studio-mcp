@@ -20,6 +20,9 @@
       "path": "packages/exporters"
     },
     {
+      "path": "packages/integration-sdk"
+    },
+    {
       "path": "packages/edit-planner"
     },
     {
@@ -42,6 +45,9 @@
     },
     {
       "path": "apps/mcp-server"
+    },
+    {
+      "path": "apps/cli"
     }
   ]
 }

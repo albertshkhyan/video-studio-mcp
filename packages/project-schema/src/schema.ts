@@ -101,6 +101,25 @@ export const AssetSchema = z.object({
       createdAt: z.string()
     })
     .optional(),
+  /** Which tool produced the media (artifact manifests, Demo Pilot) and where its editable original is. Recorded, never opened. */
+  origin: z
+    .object({
+      producer: z.string().max(128),
+      producerVersion: z.string().max(64).optional(),
+      itemId: z.string().max(64).optional(),
+      role: z.string().max(32).optional(),
+      manifest: z.string().max(4096).optional(),
+      sourceProject: z
+        .object({
+          path: z.string().max(4096),
+          application: z.string().max(64),
+          version: z.string().max(64).optional(),
+          scene: z.string().max(256).optional(),
+          notes: z.string().max(2000).optional()
+        })
+        .optional()
+    })
+    .optional(),
   /** How the server made this asset when it is not a file the user imported directly. */
   derivedFrom: z
     .object({
