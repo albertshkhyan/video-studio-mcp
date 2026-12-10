@@ -24,7 +24,8 @@
     "fixtures": "node scripts/generate-fixtures.mjs",
     "start": "node apps/mcp-server/dist/index.js",
     "smoke:audio-color": "npm run build && node apps/mcp-server/scripts/audio-color-smoke.mjs",
-    "smoke:editing": "npm run build && node apps/mcp-server/scripts/editing-smoke.mjs"
+    "smoke:editing": "npm run build && node apps/mcp-server/scripts/editing-smoke.mjs",
+    "smoke:motion": "npm run build && node apps/mcp-server/scripts/motion-smoke.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

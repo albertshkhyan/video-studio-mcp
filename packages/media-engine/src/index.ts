@@ -11,3 +11,4 @@ export * from "./captions.js";
 export * from "./audio-analysis.js";
 export * from "./color.js";
 export * from "./framing.js";
+export * from "./tracking.js";

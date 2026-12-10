@@ -73,9 +73,11 @@ Automatic editing never changes the timeline directly.
 
 `compileProject` turns a project, or a time range of it, into a single FFmpeg `filter_complex`.
 
-- **Video:** a colour canvas is created. For each clip, the source is seeked with `-ss/-t`, then goes through speed (`setpts`), frame-rate conforming (`fps`), trim, transform (fit, crop, rotate, flip, scale), effects, and alpha fades/opacity. It is then shifted to its timeline position and composited with `overlay` (bottom track first).
+- **Video:** a colour canvas is created. For each clip, the source is seeked with `-ss/-t`, then goes through speed (`setpts`), frame-rate conforming (`fps`), trim, crop/flip/quarter turns, and a scale to an exact size computed by `fittedSize` (the tools use the same function, so the sizes they report are what is drawn). Then come shape masks, effects, alpha fades, the incoming transition, animated scale, opacity, the shift to its timeline position, and `overlay` onto the canvas (bottom track first).
 - **Audio:** each clip is time-stretched with an `atempo` chain, resampled, given volume and keyframe envelopes, effects and fades. It is delayed to its timeline position with sample accuracy and mixed with `amix` (no normalisation). Optional loudness normalisation runs on the master.
-- **Transitions:** dissolves use the source handles of both clips, so no intermediate files are rendered.
+- **Transitions:** every transition except the dips plays the previous clip's source handle under the start of the next clip (the "tail"), and audio crossfades over it. The incoming clip is on top: a dissolve fades its alpha in; wipes, slides, circles and the radial wipe are `xfade` from a fully transparent frame into the clip, which turns xfade's pattern into an alpha reveal; pushes move both clips with eased `overlay` x/y expressions; zoom scales both with `eval=frame`. Dips fade each side to a colour. No intermediate files are rendered.
+- **Animation:** keyframes compile to FFmpeg expressions: scale through `scale` with per-frame evaluation, offsets through `overlay` x/y on the canvas clock, volume through `volume` with `eval=frame`. Interpolation is linear, hold or eased (quadratic in/out, smoothstep in-out). FFmpeg's `colorchannelmixer` cannot take a time expression, so opacity keyframes are sampled per frame into a `sendcmd` script. Camera shake adds two sines per axis to the overlay position. Masks are drawn once with `geq` at the clip's fitted size, looped, and multiplied into the alpha channel.
+- **Speed ramps** are a run of constant-speed clips (`speed_ramp`), not a continuous time curve, so every piece stays an ordinary editable clip.
 
 `renderProject` writes to a `.partial` file and renames it when finished. It picks VideoToolbox (or another hardware encoder) when available and retries on the CPU if that fails. It tags colour metadata and validates the result with ffprobe (codec, size, frame rate, constant frame rate, duration, audio).
 
@@ -92,7 +94,13 @@ Automatic editing never changes the timeline directly.
 2. Three times per shot are decoded to 160-pixel-wide greyscale pairs 0.2 s apart. Per column, detail (gradient energy) and motion (frame difference above a noise threshold) are summed, with motion weighted more when present.
 3. The crop window with the most of that weight wins, re-centred on what it holds; if leaving the centre gains less than `min_gain`, the crop stays centred.
 4. The crop becomes `fit: cover` plus `offsetX`, clamped so the picture always covers the canvas. Clips are split at the shot boundaries.
-Overlays (scaled or offset clips), rotated and locked clips are listed and left alone. A crop map (source frames with the kept window outlined) is returned for review. Crops do not pan within a shot.
+Overlays (scaled or offset clips), rotated, animated and locked clips are listed and left alone. A crop map (source frames with the kept window outlined) is returned for review.
+
+With `motion: "follow"` the interest is measured every `follow_interval` seconds of each shot, smoothed, limited to 0.3 of the width per second, and written as eased `offset_x` keyframes (simplified to within 4 px). A shot whose interest moves less than 4 % of the width keeps one crop.
+
+## Motion tracking
+
+`track_motion` converts the box the agent gives in canvas pixels to source pixels through the clip's transform (`canvasToSource`), decodes the clip's source range to greyscale at a size where the box is about 40 pixels across, and follows it forward and backward from the given time. Each frame is searched around the last position by normalised cross-correlation, refined to sub-pixel with a parabola fit, and the template adapts slowly while the match is above 0.8. Below `min_confidence` it stops and reports where, instead of guessing. The samples are stored as a `motion_track` analysis (boxes in source pixels; measured). An attached clip gets `offset_x`/`offset_y` keyframes from the tracked centre mapped back to the canvas (`sourceToCanvas`), simplified to within 0.75 px.
 
 ## Quality checks
 

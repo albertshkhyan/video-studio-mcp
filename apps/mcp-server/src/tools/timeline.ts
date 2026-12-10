@@ -3,7 +3,16 @@ import path from "node:path";
 import * as z from "zod/v4";
 import { StudioError } from "@video-studio/core";
 import { parseSubtitles } from "@video-studio/subtitle-engine";
-import { EFFECT_CATALOG, type Transform, type VideoProject, getEffectDefinition, rationalFromNumber } from "@video-studio/project-schema";
+import {
+  EFFECT_CATALOG,
+  InterpolationSchema,
+  KeyframePropertySchema,
+  TRANSITION_TYPES,
+  type Transform,
+  type VideoProject,
+  getEffectDefinition,
+  rationalFromNumber
+} from "@video-studio/project-schema";
 
 /** Transfer characteristics (ffprobe color_transfer) of HDR video. */
 export const HDR_TRANSFERS = new Set(["smpte2084", "arib-std-b67"]);
@@ -56,7 +65,7 @@ import { ProjectId } from "./project.js";
 import { EDIT, READ_ONLY, type ToolModule } from "./shared.js";
 
 const TrackId = z.string().min(1).max(64).describe('Track id, e.g. "track_ab12cd34ef56" (from get_timeline)');
-const ClipId = z.string().min(1).max(64).describe('Clip id, e.g. "clip_ab12cd34ef56" (from get_timeline)');
+export const ClipId = z.string().min(1).max(64).describe('Clip id, e.g. "clip_ab12cd34ef56" (from get_timeline)');
 
 const TransformInput = z
   .strictObject({
@@ -92,7 +101,7 @@ function toTransform(t: z.infer<typeof TransformInput> | undefined): Partial<Tra
 
 const availableEffects = EFFECT_CATALOG.filter((e) => e.status === "available" && e.category !== "transition");
 
-function clipResult(project: VideoProject, clipId: string, warnings: string[], extra: Record<string, unknown> = {}): Record<string, unknown> {
+export function clipResult(project: VideoProject, clipId: string, warnings: string[], extra: Record<string, unknown> = {}): Record<string, unknown> {
   const { track } = requireClip(project, clipId);
   const assets = new Map(project.assets.map((a) => [a.id, a]));
   const view = trackView({ ...track, clips: track.clips.filter((c) => c.id === clipId) }, assets, 0) as { clips: unknown[] };
@@ -433,21 +442,24 @@ Example: first 10 s of an interview at the start of V1 -> {track_id, asset_id, s
     "add_keyframe",
     {
       title: "Add keyframe",
-      description: "Add a volume keyframe (audio envelope) at a clip-relative time; values are linear gain 0–8. Two keyframes make a ramp, e.g. duck music from 1 to 0.2 over 0.5 s. Replaces an existing keyframe at the same time.",
+      description: `Add a keyframe at a clip-relative time. Properties:
+- volume: linear gain 0–8, multiplied with the clip volume (audio envelope; ducking).
+- scale (0.01–10), offset_x / offset_y (project pixels from the canvas centre, + right/down), opacity (0–1): while a property has keyframes they replace the clip's static transform value.
+interpolation sets how the value moves from this keyframe to the next: linear, hold, ease_in, ease_out, ease_in_out. Two keyframes make a move, e.g. scale 1 → 1.15 over the clip with ease_in_out (Ken Burns; animate_clip does this for you). Replaces a keyframe of the same property at the same time. Remove with remove_keyframes.`,
       inputSchema: z.strictObject({
         project_id: ProjectId,
         clip_id: ClipId,
-        property: z.enum(["volume"]).default("volume"),
+        property: KeyframePropertySchema.default("volume"),
         at: Seconds("Time from the clip's start"),
-        value: z.number().min(0).max(8),
-        interpolation: z.enum(["linear", "hold"]).default("linear"),
+        value: z.number().min(-16384).max(16384),
+        interpolation: InterpolationSchema.default("linear"),
         expected_revision: ExpectedRevision
       }),
       annotations: EDIT
     },
     async ({ project_id, clip_id, property, at, value, interpolation, expected_revision }) =>
       respond(async () => {
-        const out = await change(project_id, "Add keyframe", expected_revision, (draft) => addKeyframe(draft, clip_id, { property, at: ticks(at), value, interpolation }));
+        const out = await change(project_id, `Add ${property} keyframe`, expected_revision, (draft) => addKeyframe(draft, clip_id, { property, at: ticks(at), value, interpolation }));
         return { data: clipResult(out.project, clip_id, out.warnings) };
       })
   );
@@ -456,11 +468,19 @@ Example: first 10 s of an interview at the start of V1 -> {track_id, asset_id, s
     "add_transition",
     {
       title: "Add transition",
-      description: 'Add a transition into a clip from the clip that ends exactly where it starts on the same track: "cross_dissolve" (video dissolve; on an audio track it is an audio crossfade) or "dip_to_black" (video only). Type "none" removes the transition. The dissolve uses source handles; it fails with a hint if there is not enough extra media.',
+      description: `Add a transition into a clip from the clip that ends exactly where it starts on the same track. Type "none" removes it.
+- cross_dissolve (on an audio track: an audio crossfade)
+- dip_to_black, dip_to_white: out to a colour and back, half each; need no extra media
+- wipe_left/right/up/down: a straight edge moves in that direction, revealing the new clip
+- slide_left/right/up/down: the new clip slides in moving that way, covering the old one
+- push_left/right/up/down: the new clip pushes the old one out, both moving that way
+- zoom: the old clip zooms in while the new one zooms out from 1.4x and fades in
+- circle_open, circle_close, radial: shape reveals (soft edges)
+All but the dips play the previous clip's unused media (its handle) under the start of this clip and fail with a hint when there is not enough. Audio crossfades under every overlapping transition. Wipes, slides and shapes run across the clip's own picture; on a full-frame clip that is the frame.`,
       inputSchema: z.strictObject({
         project_id: ProjectId,
         clip_id: ClipId.describe("The incoming (right-hand) clip"),
-        type: z.enum(["cross_dissolve", "dip_to_black", "none"]),
+        type: z.enum([...TRANSITION_TYPES, "none"]),
         duration: z.number().positive().max(10).default(0.5).describe("Seconds"),
         expected_revision: ExpectedRevision
       }),

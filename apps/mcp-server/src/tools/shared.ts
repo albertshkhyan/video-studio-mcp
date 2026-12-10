@@ -155,6 +155,8 @@ export async function runAnalysis(
     case "on_screen_text":
     case "scene_descriptions":
       throw new StudioError("invalid_input", `${kind} comes from an optional AI engine, not a measurement.`, kind === "on_screen_text" ? "Use detect_text." : "Use describe_scenes.");
+    case "motion_track":
+      throw new StudioError("invalid_input", "motion_track needs a region to follow.", "Use track_motion.");
   }
   const result: AnalysisResult = {
     id: randomId("analysis"),

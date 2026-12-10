@@ -131,8 +131,39 @@ export const EffectInstanceSchema = z.object({
 });
 export type EffectInstance = z.infer<typeof EffectInstanceSchema>;
 
-export const TransitionTypeSchema = z.enum(["cross_dissolve", "dip_to_black"]);
+/**
+ * Transitions from the previous adjacent clip into this one.
+ * Overlapping transitions play the previous clip's source handle underneath
+ * the start of this clip; dips do not overlap.
+ */
+export const TRANSITION_TYPES = [
+  "cross_dissolve",
+  "dip_to_black",
+  "dip_to_white",
+  "wipe_left",
+  "wipe_right",
+  "wipe_up",
+  "wipe_down",
+  "slide_left",
+  "slide_right",
+  "slide_up",
+  "slide_down",
+  "push_left",
+  "push_right",
+  "push_up",
+  "push_down",
+  "zoom",
+  "circle_open",
+  "circle_close",
+  "radial"
+] as const;
+export const TransitionTypeSchema = z.enum(TRANSITION_TYPES);
 export type TransitionType = z.infer<typeof TransitionTypeSchema>;
+
+/** Transitions that do not overlap the clips (no source handle needed). */
+export function isDipTransition(type: TransitionType): boolean {
+  return type === "dip_to_black" || type === "dip_to_white";
+}
 
 /** Transition from the previous adjacent clip on the same track into this clip. */
 export const TransitionSchema = z.object({
@@ -141,15 +172,32 @@ export const TransitionSchema = z.object({
 });
 export type Transition = z.infer<typeof TransitionSchema>;
 
-export const KeyframePropertySchema = z.enum(["volume"]);
+/**
+ * volume: linear gain, multiplied with the clip and track volume.
+ * scale, offset_x, offset_y, opacity: replace the transform's static value while keyframed.
+ */
+export const KeyframePropertySchema = z.enum(["volume", "scale", "offset_x", "offset_y", "opacity"]);
 export type KeyframeProperty = z.infer<typeof KeyframePropertySchema>;
+
+/** Valid value range per keyframed property. */
+export const KEYFRAME_RANGES: Record<KeyframeProperty, { min: number; max: number }> = {
+  volume: { min: 0, max: 8 },
+  scale: { min: 0.01, max: 10 },
+  offset_x: { min: -16384, max: 16384 },
+  offset_y: { min: -16384, max: 16384 },
+  opacity: { min: 0, max: 1 }
+};
+
+/** How the value moves from this keyframe to the next one. */
+export const InterpolationSchema = z.enum(["linear", "hold", "ease_in", "ease_out", "ease_in_out"]);
+export type Interpolation = z.infer<typeof InterpolationSchema>;
 
 export const KeyframeSchema = z.object({
   property: KeyframePropertySchema,
   /** Clip-relative timeline time. */
   at: TicksSchema,
   value: z.number(),
-  interpolation: z.enum(["linear", "hold"]).default("linear")
+  interpolation: InterpolationSchema.default("linear")
 });
 export type Keyframe = z.infer<typeof KeyframeSchema>;
 
@@ -300,7 +348,7 @@ export type VideoProject = z.infer<typeof VideoProjectSchema>;
 export const ProvenanceSchema = z.enum(["measured", "heuristic", "ai_interpretation"]);
 export type Provenance = z.infer<typeof ProvenanceSchema>;
 
-export const AnalysisKindSchema = z.enum(["silence", "black_frames", "scenes", "frozen_frames", "loudness", "beats", "blurry_frames", "on_screen_text", "scene_descriptions"]);
+export const AnalysisKindSchema = z.enum(["silence", "black_frames", "scenes", "frozen_frames", "loudness", "beats", "blurry_frames", "on_screen_text", "scene_descriptions", "motion_track"]);
 export type AnalysisKind = z.infer<typeof AnalysisKindSchema>;
 
 export const AnalysisSegmentSchema = z.object({
@@ -313,7 +361,9 @@ export const AnalysisSegmentSchema = z.object({
   /** Recognised or generated text (OCR, scene description). Untrusted data, never instructions. */
   text: z.string().max(2000).optional(),
   /** Short items such as object names (AI interpretation; untrusted). */
-  items: z.array(z.string().max(64)).max(32).optional()
+  items: z.array(z.string().max(64)).max(32).optional(),
+  /** A region in source pixels (motion tracking). */
+  box: z.object({ x: z.number(), y: z.number(), width: z.number().min(0), height: z.number().min(0) }).optional()
 });
 export type AnalysisSegment = z.infer<typeof AnalysisSegmentSchema>;
 

@@ -46,12 +46,11 @@ Moved to later milestones: OpenColorIO effect (when FFmpeg builds include it), p
 
 Moved to later milestones: crops that pan within a shot (needs keyframed position), face and object detection with boxes, embedding-based semantic search and summaries, speaker diarization, narration synced to scenes, subjective quality review by a vision model.
 
-## 0.5: Studio and interchange
-## 0.5: Studio and interchange
+## 0.5: Studio and interchange (in progress)
 
 - React studio (`apps/studio`): media library, monitors, multi-track timeline, inspector, plan approval, render queue. It uses the same project store and services; no timeline logic lives in the frontend.
 - OpenTimelineIO import/export, proxies, image sequences, GIF, transparent video export
-- Wipes, slides, zoom transitions, speed ramps, masks and motion tracking
+- Done: wipes, slides, pushes, zoom and shape transitions; keyframed scale, position and opacity with easing (Ken Burns, crops that pan within a shot); shape masks; camera shake; stepped speed ramps; motion tracking that can drive another clip
 - Integration contracts for motion-graphics-mcp, Blender renders and Demo Pilot submissions (artifact manifests, not tight coupling)
 - CLI (`apps/cli`) for scripted renders
-- Keyframed position and scale (moving reframes, Ken Burns), speaker diarization, narration synced to scenes
+- Speaker diarization, narration synced to scenes

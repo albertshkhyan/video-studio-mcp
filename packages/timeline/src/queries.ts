@@ -1,6 +1,7 @@
 import {
   type Asset,
   type Clip,
+  type Interpolation,
   type Keyframe,
   type Rational,
   type Ticks,
@@ -124,6 +125,25 @@ export function nextAdjacent(track: Track, clip: Clip): Clip | undefined {
   return track.clips.find((c) => c.id !== clip.id && c.start === clipEnd(clip));
 }
 
+/** Progress 0..1 through a segment, shaped by the segment's interpolation. */
+export function easeFraction(interpolation: Interpolation, p: number): number {
+  const x = Math.min(1, Math.max(0, p));
+  switch (interpolation) {
+    case "hold":
+      return 0;
+    case "ease_in":
+      return x * x;
+    case "ease_out":
+      return 1 - (1 - x) * (1 - x);
+    case "ease_in_out":
+      return x * x * (3 - 2 * x);
+    default:
+      return x;
+  }
+}
+
+const EASED = new Set<Interpolation>(["ease_in", "ease_out", "ease_in_out"]);
+
 /** Interpolated keyframe value at clip-relative time `at`. */
 export function keyframeValueAt(keyframes: readonly Keyframe[], at: Ticks): number | undefined {
   if (keyframes.length === 0) return undefined;
@@ -134,11 +154,27 @@ export function keyframeValueAt(keyframes: readonly Keyframe[], at: Ticks): numb
     const a = sorted[i]!;
     const b = sorted[i + 1]!;
     if (at >= a.at && at <= b.at) {
-      if (a.interpolation === "hold" || b.at === a.at) return a.value;
-      return a.value + ((b.value - a.value) * (at - a.at)) / (b.at - a.at);
+      if (a.interpolation === "hold" || b.at === a.at) return at === b.at && a.interpolation === "hold" ? b.value : a.value;
+      return a.value + (b.value - a.value) * easeFraction(a.interpolation, (at - a.at) / (b.at - a.at));
     }
   }
   return sorted[sorted.length - 1]!.value;
+}
+
+/** Eased segments that a cut falls inside become 32 linear pieces, so slicing keeps their shape (within about 0.1 % of the move). */
+function expandEasedAround(own: Keyframe[], cuts: readonly Ticks[]): Keyframe[] {
+  const out: Keyframe[] = [];
+  for (let i = 0; i < own.length; i++) {
+    const a = own[i]!;
+    const b = own[i + 1];
+    if (b && EASED.has(a.interpolation) && cuts.some((c) => c > a.at && c < b.at)) {
+      for (let j = 0; j < 32; j++) {
+        const at = Math.round(a.at + ((b.at - a.at) * j) / 32);
+        out.push({ property: a.property, at, value: a.value + (b.value - a.value) * easeFraction(a.interpolation, j / 32), interpolation: "linear" });
+      }
+    } else out.push(a);
+  }
+  return out;
 }
 
 /**
@@ -150,7 +186,10 @@ export function sliceKeyframes(keyframes: readonly Keyframe[], from: Ticks, to: 
   const out: Keyframe[] = [];
   const properties = new Set(keyframes.map((k) => k.property));
   for (const property of properties) {
-    const own = keyframes.filter((k) => k.property === property).sort((a, b) => a.at - b.at);
+    const own = expandEasedAround(
+      keyframes.filter((k) => k.property === property).sort((a, b) => a.at - b.at),
+      [from, to]
+    );
     const inside = own.filter((k) => k.at >= from && k.at <= to).map((k) => ({ ...k, at: k.at - from }));
     const startValue = keyframeValueAt(own, from)!;
     const endValue = keyframeValueAt(own, to)!;

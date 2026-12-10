@@ -4,6 +4,7 @@ import {
   type Clip,
   type EffectInstance,
   type Keyframe,
+  type KeyframeProperty,
   type Marker,
   type Rational,
   type SubtitleCue,
@@ -15,9 +16,11 @@ import {
   type VideoProject,
   ClipSchema,
   EffectValidationError,
+  KEYFRAME_RANGES,
   TransformSchema,
   getEffectDefinition,
   invert,
+  isDipTransition,
   normalizeEffectParams,
   reduceRational,
   scaleTicks
@@ -273,10 +276,10 @@ function pruneInvalidTransitions(project: VideoProject, track: Track, warnings: 
     let problem: string | undefined;
     if (!prev) problem = "no clip ends exactly where it starts";
     else if (d > clip.duration || d > prev.duration) problem = "the transition is longer than one of the clips";
-    else if (clip.transitionIn.type === "cross_dissolve") {
+    else if (!isDipTransition(clip.transitionIn.type)) {
       const asset = project.assets.find((a) => a.id === prev.assetId);
-      if (asset && sourceOut(prev) + scaleTicks(d, prev.speed) > assetSourceLength(asset) + frameTicks(project)) {
-        problem = "the previous clip has no source handle for the dissolve";
+      if (asset && asset.kind !== "image" && sourceOut(prev) + scaleTicks(d, prev.speed) > assetSourceLength(asset) + frameTicks(project)) {
+        problem = "the previous clip has no source handle for the transition";
       }
     }
     if (problem) {
@@ -624,6 +627,66 @@ export function setClipSpeed(project: VideoProject, clipId: string, speed: Ratio
   return clip;
 }
 
+export interface SpeedRampInput {
+  /** Clip-relative timeline time where the ramp begins (current timing). */
+  at: Ticks;
+  /** Length of the ramp in the clip's current timing. */
+  length: Ticks;
+  toSpeed: number;
+  /** Number of constant-speed steps the ramp is made of. */
+  steps: number;
+  easing: "linear" | "ease_in_out";
+}
+
+/**
+ * A speed ramp as a run of constant-speed pieces: the part before `at` keeps
+ * its speed, the ramp is split into `steps` pieces of equal source length whose
+ * speeds move from the current speed to `toSpeed`, and the rest plays at
+ * `toSpeed`. Later clips on the same track ripple. Each piece is an ordinary
+ * clip (grouped), so it stays editable; audio keeps its pitch per piece.
+ */
+export function speedRamp(project: VideoProject, ctx: EditContext, clipId: string, input: SpeedRampInput): Clip[] {
+  const { track, clip } = requireClip(project, clipId);
+  assertUnlocked(track);
+  const from = clip.speed.num / clip.speed.den;
+  if (!speedIsValid(reduceRational({ num: Math.round(input.toSpeed * 1000), den: 1000 }))) throw new TimelineError("invalid_argument", "Speed must be between 0.1x and 16x.");
+  const frame = frameTicks(project);
+  const at = snap(project, input.at);
+  const end = Math.min(clip.duration, snap(project, input.at + input.length));
+  if (at < 0 || at >= clip.duration || end <= at) throw new TimelineError("out_of_bounds", "The ramp must start inside the clip and have a positive length.", `The clip is ${clip.duration} ticks long.`);
+  let steps = Math.max(2, Math.min(24, Math.round(input.steps)));
+  // Every piece must stay at least two frames long at its new speed.
+  const pieceLength = (n: number) => Math.floor((end - at) / n);
+  const fastest = Math.max(from, input.toSpeed);
+  while (steps > 2 && (pieceLength(steps) * from) / fastest < 2 * frame) steps--;
+  if ((pieceLength(steps) * from) / fastest < 2 * frame) throw new TimelineError("out_of_bounds", "The ramp is too short for that speed change.", "Make the ramp longer.");
+  const groupId = clip.groupId ?? ctx.newId("group");
+  clip.groupId = groupId;
+  // Cut: [head][ramp pieces...][tail]
+  const pieces: Clip[] = [];
+  let current = clip;
+  if (at > 0) current = splitAt(track, clip, clip.start + at, ctx);
+  const rampStart = current.start;
+  for (let i = 1; i < steps; i++) {
+    const cutAt = snap(project, rampStart + Math.round(((end - at) * i) / steps));
+    pieces.push(current);
+    if (cutAt > current.start && cutAt < clipEnd(current)) current = splitAt(track, current, cutAt, ctx);
+  }
+  pieces.push(current);
+  let tail: Clip | undefined;
+  const rampEnd = rampStart + (end - at);
+  if (rampEnd < clipEnd(current) && rampEnd > current.start) tail = splitAt(track, current, snap(project, rampEnd), ctx);
+  const ease = (x: number) => (input.easing === "ease_in_out" ? x * x * (3 - 2 * x) : x);
+  const targets = pieces.map((_, i) => from + (input.toSpeed - from) * ease((i + 0.5) / pieces.length));
+  for (const c of [...pieces, ...(tail ? [tail] : [])]) c.groupId = groupId;
+  // Re-time from the end backwards so each ripple moves only clips already done.
+  const all = [...pieces.map((c, i) => [c, targets[i]!] as const), ...(tail ? [[tail, input.toSpeed] as const] : [])];
+  for (const [c, speed] of [...all].reverse()) {
+    setClipSpeed(project, c.id, reduceRational({ num: Math.round(speed * 1000), den: 1000 }), true);
+  }
+  return [...pieces, ...(tail ? [tail] : [])];
+}
+
 /**
  * Remove [start, end) from the timeline and close the gap.
  * Applies to the given tracks, or to every unlocked track (keeps sync).
@@ -659,8 +722,8 @@ export function rippleDelete(
 export function addTransition(project: VideoProject, clipId: string, type: TransitionType, durationTicks: Ticks): Clip {
   const { track, clip } = requireClip(project, clipId);
   assertUnlocked(track);
-  if (track.kind !== "video" && type === "dip_to_black") {
-    throw new TimelineError("incompatible", "dip_to_black only applies to video tracks.", "Use cross_dissolve for audio crossfades.");
+  if (track.kind !== "video" && type !== "cross_dissolve") {
+    throw new TimelineError("incompatible", `${type} only applies to video tracks.`, "Use cross_dissolve for audio crossfades.");
   }
   const duration = snap(project, durationTicks);
   assertPositive(duration, "Transition duration");
@@ -671,13 +734,13 @@ export function addTransition(project: VideoProject, clipId: string, type: Trans
   if (duration > clip.duration || duration > prev.duration) {
     throw new TimelineError("out_of_bounds", "The transition is longer than one of the two clips.", "Use a shorter duration.");
   }
-  if (type === "cross_dissolve") {
+  if (!isDipTransition(type)) {
     const asset = requireAsset(project, prev.assetId);
     const needed = sourceOut(prev) + scaleTicks(duration, prev.speed);
-    if (needed > assetSourceLength(asset) + frameTicks(project)) {
+    if (asset.kind !== "image" && needed > assetSourceLength(asset) + frameTicks(project)) {
       throw new TimelineError(
         "out_of_bounds",
-        `The previous clip (${prev.id}) has no unused source media after its out point for a dissolve of that length.`,
+        `The previous clip (${prev.id}) has no unused source media after its out point for a ${type} of that length.`,
         "Trim the previous clip's end earlier first (trim_clip with ripple), or use dip_to_black."
       );
     }
@@ -755,12 +818,38 @@ export function addKeyframe(project: VideoProject, clipId: string, keyframe: Key
   if (keyframe.at < 0 || keyframe.at > clip.duration) {
     throw new TimelineError("out_of_bounds", "Keyframe time is clip-relative and must lie within the clip.", `Use 0..${clip.duration} ticks.`);
   }
-  if (keyframe.property === "volume" && (keyframe.value < 0 || keyframe.value > 8)) {
-    throw new TimelineError("invalid_argument", "Volume keyframes take a linear gain between 0 and 8.");
+  const range = KEYFRAME_RANGES[keyframe.property];
+  if (!Number.isFinite(keyframe.value) || keyframe.value < range.min || keyframe.value > range.max) {
+    throw new TimelineError("invalid_argument", `${keyframe.property} keyframes take values between ${range.min} and ${range.max}.`);
   }
   clip.keyframes = clip.keyframes.filter((k) => !(k.property === keyframe.property && k.at === keyframe.at));
   clip.keyframes.push(keyframe);
   clip.keyframes.sort((a, b) => a.at - b.at);
+  return clip;
+}
+
+/** Remove a clip's keyframes for one property, or all of them. Returns how many were removed. */
+export function removeKeyframes(project: VideoProject, clipId: string, property?: KeyframeProperty, at?: Ticks): number {
+  const { track, clip } = requireClip(project, clipId);
+  assertUnlocked(track);
+  const before = clip.keyframes.length;
+  clip.keyframes = clip.keyframes.filter((k) => !((property === undefined || k.property === property) && (at === undefined || k.at === at)));
+  return before - clip.keyframes.length;
+}
+
+/** Replace a property's keyframes with a new set (validated, clip-relative). */
+export function setKeyframes(project: VideoProject, clipId: string, property: KeyframeProperty, keyframes: ReadonlyArray<Omit<Keyframe, "property">>): Clip {
+  const { track, clip } = requireClip(project, clipId);
+  assertUnlocked(track);
+  const range = KEYFRAME_RANGES[property];
+  if (keyframes.length > 400) throw new TimelineError("invalid_argument", "At most 400 keyframes per property.", "Simplify the motion.");
+  for (const k of keyframes) {
+    if (k.at < 0 || k.at > clip.duration) throw new TimelineError("out_of_bounds", "Keyframe time is clip-relative and must lie within the clip.", `Use 0..${clip.duration} ticks.`);
+    if (!Number.isFinite(k.value) || k.value < range.min || k.value > range.max) throw new TimelineError("invalid_argument", `${property} keyframes take values between ${range.min} and ${range.max}.`);
+  }
+  const byTime = new Map<number, Keyframe>();
+  for (const k of keyframes) byTime.set(k.at, { property, at: k.at, value: k.value, interpolation: k.interpolation });
+  clip.keyframes = [...clip.keyframes.filter((k) => k.property !== property), ...byTime.values()].sort((a, b) => a.at - b.at);
   return clip;
 }
 

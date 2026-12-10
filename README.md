@@ -42,6 +42,8 @@ npm run fixtures     # generate test media into fixtures/generated
 npm run smoke        # build, start the server over stdio, run 53 tool calls
 npm run smoke:speech # transcription, filler cuts, captions (with burn-in), narration, ducking
 npm run smoke:audio-color # beats and cutting to music, audio QA, audio effects, colour correction, matching, scopes
+npm run smoke:editing # quality checks, plan strategies, reframing, optional OCR and local models
+npm run smoke:motion  # transitions, keyframes, masks, Ken Burns, speed ramps, tracking, following reframes (frames are measured)
 ```
 
 `smoke:speech` needs whisper.cpp with a model and macOS `say` (to make a speech clip); it skips otherwise. Piper is replaced by a stub there, so it checks the narration contract, not voice quality.
@@ -101,12 +103,13 @@ Relative paths in the config file are resolved from the config file's folder, an
 | Projects | `create_project` `list_projects` `open_project` `inspect_project` `get_project_status` `save_project` (snapshot) `restore_snapshot` `duplicate_project` `delete_project` `undo` `redo` |
 | Media | `import_media` `inspect_media` `list_assets` `relink_asset` `remove_asset` `generate_thumbnails` `extract_frames` `generate_contact_sheet` `generate_waveform` `extract_audio` |
 | Timeline | `get_timeline` `create_track` `update_track` `remove_track` `add_clip` `update_clip` `remove_clip` `split_clip` `trim_clip` (trim, ripple, roll, slip, slide) `move_clip` `ripple_delete` `set_clip_speed` `add_keyframe` `add_transition` `apply_effect` `update_effect` `remove_effect` `add_marker` `remove_marker` `update_subtitles` |
-| Analysis | `analyze_video` `detect_silence` `detect_scenes` `detect_black_frames` `detect_frozen_frames` `detect_blurry_frames` `detect_beats` `analyze_audio` `get_analysis` |
+| Motion | `add_keyframe` (scale, position, opacity, volume; linear, hold and eased) `remove_keyframes` `animate_clip` (Ken Burns zooms and pans) `speed_ramp` `track_motion` (follow a region; another clip can move with it) |
+| Analysis | `analyze_video` `detect_silence` `detect_scenes` `detect_black_frames` `detect_frozen_frames` `detect_blurry_frames` `detect_beats` `track_motion` `analyze_audio` `get_analysis` |
 | AI analysis (optional) | `detect_text` (OCR) `describe_scenes` (local vision model) `search_video_content` `list_available_models` |
 | Quality | `run_quality_check` (timeline checks, optional render or file checks, contact sheet, JSON and Markdown report) |
 | Audio | `audio_quality_report` (asset, timeline mix or file) `enhance_audio` `apply_audio_ducking` `generate_waveform` `extract_audio` |
 | Colour | `analyze_colors` `apply_color_correction` (auto or manual) `match_color_grade` `apply_lut` `generate_color_scopes` `render_before_after` |
-| Automatic editing | `create_edit_plan` (remove_silence, remove_words, keep_segments, snap_to_beats, jump_cuts, remove_repeated_takes, highlights) `remove_silence` `remove_fillers` `synchronize_to_music` `generate_highlights` `generate_edit_alternatives` `suggest_broll` `reframe_video` `preview_edit_plan` `apply_edit_plan` `reject_edit_plan` `list_edit_plans` |
+| Automatic editing | `create_edit_plan` (remove_silence, remove_words, keep_segments, snap_to_beats, jump_cuts, remove_repeated_takes, highlights) `remove_silence` `remove_fillers` `synchronize_to_music` `generate_highlights` `generate_edit_alternatives` `suggest_broll` `reframe_video` (fixed or following crops) `preview_edit_plan` `apply_edit_plan` `reject_edit_plan` `list_edit_plans` |
 | Speech and captions | `transcribe_audio` `get_transcript` `search_transcript` `generate_subtitles` `apply_caption_style` `translate_subtitles` (local model) `remove_fillers` `list_voices` `generate_narration` `apply_audio_ducking` |
 | Rendering | `render_frame` `render_segment` `render_video` `get_render_status` `cancel_render` `validate_export` `export_timeline` (JSON, SRT, VTT, ASS) |
 | System | `list_capabilities` `check_dependencies` `get_system_resources` `get_license_report` `get_diagnostics` |
@@ -118,11 +121,11 @@ The server also offers:
 
 **Captions:** presets `youtube`, `shorts`, `reels`, `tiktok`, `tutorial`, `documentary` and `product_demo`, scaled to the project size, with word highlighting or karaoke timing. Captions are built through the current edit and keep word timings, so later cuts keep them in sync. Transcripts are stored as `ai_interpretation`, never as measurements.
 
-**Video effects:** fade in/out, exposure, colour adjust (brightness, contrast, saturation, gamma), colour temperature, colour balance (shadows/midtones/highlights), RGB curves (presets and custom points), lift/gamma/gain, 3D LUT, HDR-to-SDR tone mapping (HDR sources only; needs zimg), black and white, blur, sharpen, vignette, film grain, chromatic aberration, chroma key, denoise, stabilise.
+**Video effects:** fade in/out, shape mask (rectangle or ellipse, soft edge), camera shake, exposure, colour adjust (brightness, contrast, saturation, gamma), colour temperature, colour balance (shadows/midtones/highlights), RGB curves (presets and custom points), lift/gamma/gain, 3D LUT, HDR-to-SDR tone mapping (HDR sources only; needs zimg), black and white, blur, sharpen, vignette, film grain, chromatic aberration, chroma key, denoise, stabilise.
 
 **Audio effects:** fades, denoise, high-pass, low-pass, three-band equalizer, compressor, limiter, voice enhancement, channel tools (left/right only, mono mix, swap), pitch shift with optional formant preservation (needs FFmpeg with Rubber Band). Speed changes keep the pitch.
 
-**Transitions:** cross dissolve (an audio crossfade on audio tracks) and dip to black.
+**Transitions:** cross dissolve (an audio crossfade on audio tracks), dip to black or white, wipes, slides and pushes in four directions, zoom through, circle open/close and radial wipe.
 
 **Colour management:** see [docs/color-management.md](docs/color-management.md), including the OpenColorIO evaluation.
 

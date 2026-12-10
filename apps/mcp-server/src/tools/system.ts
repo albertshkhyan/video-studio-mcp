@@ -27,7 +27,8 @@ const PLANNED = [
   { feature: "Narration sync to scenes, script import from files", engine: "Piper + edit planner", status: "planned" },
   { feature: "Face / object detection with boxes, embedding-based (semantic) search, video summaries", engine: "optional local models", status: "planned" },
   { feature: "Quality checks of the result by a vision model (subjective review)", engine: "optional local models", status: "planned" },
-  { feature: "Reframing that pans within a shot to follow a moving subject", engine: "keyframed position + optional vision adapter", status: "planned" },
+  { feature: "Continuous speed curves (time remapping) and keyframed masks", engine: "FFmpeg", status: "planned" },
+  { feature: "Object tracking that copes with scale change, rotation and occlusion", engine: "optional OpenCV adapter", status: "planned" },
   { feature: "OpenColorIO colour management (ACES, camera log transforms)", engine: "OCIO (evaluated; no FFmpeg filter in common builds; see docs/color-management.md)", status: "planned" },
   { feature: "Mixing to a target loudness per track, audio-only normalisation tool", engine: "FFmpeg loudnorm", status: "planned" },
   { feature: "Proxies, GIF and image-sequence export, OpenTimelineIO", engine: "FFmpeg / OTIO", status: "planned" },
@@ -96,10 +97,17 @@ export const systemTools: ToolModule = (server, studio) => {
               { kind: "blurry_frames", tool: "detect_blurry_frames", provenance: "measured", note: "Scores are measured; what counts as blurry is relative to the asset's sharp parts." },
               { kind: "beats", tool: "detect_beats", provenance: "measured", note: "Tempo and beat grid are estimates from the signal; check on music with tempo changes." },
               { kind: "on_screen_text", tool: "detect_text", provenance: "ai_interpretation", needs: "Tesseract (optional, Apache-2.0)" },
-              { kind: "scene_descriptions", tool: "describe_scenes", provenance: "ai_interpretation", needs: "local Ollama with a vision model (optional, off by default)" }
+              { kind: "scene_descriptions", tool: "describe_scenes", provenance: "ai_interpretation", needs: "local Ollama with a vision model (optional, off by default)" },
+              { kind: "motion_track", tool: "track_motion", provenance: "measured", note: "Template matching of a region; stops when the match gets weak. Check the track sheet." }
             ],
             search: { tool: "search_video_content", over: ["transcripts", "on_screen_text", "scene_descriptions"], method: "lexical (words), not semantic" },
-            reframing: { tool: "reframe_video", aspects: ["9:16", "4:5", "1:1"], method: "one fixed crop per shot from measured detail and motion; heuristic choice" },
+            reframing: { tool: "reframe_video", aspects: ["9:16", "4:5", "1:1"], method: "a crop per shot from measured detail and motion, fixed or (motion: follow) panning within the shot; heuristic choice" },
+            motion: {
+              keyframes: { tool: "add_keyframe", properties: ["volume", "scale", "offset_x", "offset_y", "opacity"], interpolation: ["linear", "hold", "ease_in", "ease_out", "ease_in_out"] },
+              presets: { tool: "animate_clip", motions: ["zoom_in", "zoom_out", "pan_left", "pan_right", "pan_up", "pan_down"] },
+              speed_ramp: { tool: "speed_ramp", method: "constant-speed steps (2–24), not a continuous curve" },
+              tracking: { tool: "track_motion", method: "normalised cross-correlation template matching; can drive another clip's position" }
+            },
             quality: { tool: "run_quality_check", checks: "timeline (gaps, short clips, upscaling, framing, frame rate, speed, gain, transitions, A/V sync, subtitles) and rendered file (export validation, stream lengths, black, frozen and blurry frames, audio)", visual_review: "contact sheet for the agent; the server does not judge the frames" },
             reports: [
               { tool: "audio_quality_report", measures: "clipping, true peak, loudness, noise floor, DC offset, channel balance, silence, level consistency", provenance: "measured; issue thresholds heuristic" },

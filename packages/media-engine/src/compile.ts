@@ -10,10 +10,11 @@ import {
   TICKS_PER_SECOND,
   framesToTicks,
   getEffectDefinition,
+  isDipTransition,
   scaleTicks,
   ticksToFfmpegTime
 } from "@video-studio/project-schema";
-import { clipEnd, nextAdjacent, projectDuration, sourceDuration } from "@video-studio/timeline";
+import { clipEnd, fittedSize, isAnimated, keyframeValueAt, nextAdjacent, projectDuration, propertyKeyframes, sourceDuration } from "@video-studio/timeline";
 import type { Ffmpeg } from "./ffmpeg.js";
 
 /**
@@ -92,19 +93,39 @@ function atempoChain(speed: number): string[] {
   return out;
 }
 
-/** Piecewise-linear expression of clip-local time `t` (seconds). */
-function keyframeExpression(keyframes: readonly Keyframe[], base: number): string | undefined {
+const fmt = (n: number) => n.toFixed(6);
+
+/** Segment progress p (an expression in 0..1) shaped by an interpolation. */
+function easeExpression(interpolation: Keyframe["interpolation"], p: string): string {
+  switch (interpolation) {
+    case "ease_in":
+      return `pow(${p},2)`;
+    case "ease_out":
+      return `(1-pow(1-${p},2))`;
+    case "ease_in_out":
+      return `(pow(${p},2)*(3-2*${p}))`;
+    default:
+      return p;
+  }
+}
+
+/**
+ * Piecewise expression of a clip-local time variable (seconds) through
+ * keyframes, with each keyframe's interpolation to the next one. Values are
+ * multiplied by `base`.
+ */
+export function keyframeExpression(keyframes: readonly Keyframe[], base: number, variable = "t"): string | undefined {
   if (keyframes.length === 0) return undefined;
-  const pts = [...keyframes].sort((a, b) => a.at - b.at).map((k) => ({ s: k.at / TICKS_PER_SECOND, v: k.value * base, hold: k.interpolation === "hold" }));
-  const fmt = (n: number) => n.toFixed(6);
+  const pts = [...keyframes].sort((a, b) => a.at - b.at).map((k) => ({ s: k.at / TICKS_PER_SECOND, v: k.value * base, interpolation: k.interpolation }));
   let expr = fmt(pts[pts.length - 1]!.v);
   for (let i = pts.length - 2; i >= 0; i--) {
     const a = pts[i]!;
     const b = pts[i + 1]!;
-    const seg = a.hold || b.s === a.s ? fmt(a.v) : `${fmt(a.v)}+(${fmt(b.v - a.v)})*(t-${fmt(a.s)})/${fmt(b.s - a.s)}`;
-    expr = `if(lt(t,${fmt(b.s)}),${seg},${expr})`;
+    const p = `((${variable}-${fmt(a.s)})/${fmt(b.s - a.s)})`;
+    const seg = a.interpolation === "hold" || b.s === a.s ? fmt(a.v) : `${fmt(a.v)}+(${fmt(b.v - a.v)})*${easeExpression(a.interpolation, p)}`;
+    expr = `if(lt(${variable},${fmt(b.s)}),${seg},${expr})`;
   }
-  return `if(lt(t,${fmt(pts[0]!.s)}),${fmt(pts[0]!.v)},${expr})`;
+  return `if(lt(${variable},${fmt(pts[0]!.s)}),${fmt(pts[0]!.v)},${expr})`;
 }
 
 const f4 = (n: number) => +n.toFixed(6);
@@ -222,6 +243,9 @@ function videoEffectFilters(effects: readonly EffectInstance[], clipSeconds: num
         alpha.push(`fade=t=out:st=${(clipSeconds - d).toFixed(6)}:d=${d.toFixed(6)}:alpha=1`);
         break;
       }
+      case "mask":
+      case "camera_shake":
+        break; // built into the layer graph, see compileProject
       default:
         if (getEffectDefinition(e.type)?.category === "video") {
           throw new StudioError("unsupported", `The FFmpeg renderer does not implement effect "${e.type}".`, "Remove the effect or pick another one.");
@@ -318,7 +342,8 @@ function sourceChannelFilter(effects: readonly EffectInstance[], asset: Asset): 
   }
 }
 
-function transformFilters(clip: Clip, asset: Asset, width: number, height: number): string[] {
+/** Crop, flips, quarter turns and the fit to an exact size (see fittedSize). */
+function baseFilters(clip: Clip, size: { width: number; height: number }): string[] {
   const tr = clip.transform;
   const out: string[] = [];
   const { left, top, right, bottom } = tr.crop;
@@ -328,25 +353,61 @@ function transformFilters(clip: Clip, asset: Asset, width: number, height: numbe
   if (tr.rotation === 90) out.push("transpose=1");
   else if (tr.rotation === 180) out.push("hflip,vflip");
   else if (tr.rotation === 270) out.push("transpose=2");
-  const w = Math.max(2, Math.round(width * tr.scale));
-  const h = Math.max(2, Math.round(height * tr.scale));
-  switch (tr.fit) {
-    case "contain":
-      out.push(`scale=w=${w}:h=${h}:force_original_aspect_ratio=decrease:force_divisible_by=2`);
-      break;
-    case "cover":
-      out.push(`scale=w=${w}:h=${h}:force_original_aspect_ratio=increase:force_divisible_by=2`);
-      break;
-    case "stretch":
-      out.push(`scale=w=${w}:h=${h}`);
-      break;
-    case "none":
-      if (tr.scale !== 1) out.push(`scale=w=trunc(iw*${tr.scale}/2)*2:h=trunc(ih*${tr.scale}/2)*2`);
-      break;
-  }
-  void asset;
-  out.push("setsar=1");
+  out.push(`scale=w=${size.width}:h=${size.height}`, "setsar=1");
   return out;
+}
+
+/** xfade transitions used as an alpha reveal of the incoming clip over the previous one. */
+const XFADE_REVEALS: Partial<Record<string, string>> = {
+  wipe_left: "wipeleft",
+  wipe_right: "wiperight",
+  wipe_up: "wipeup",
+  wipe_down: "wipedown",
+  slide_left: "coverleft",
+  slide_right: "coverright",
+  slide_up: "coverup",
+  slide_down: "coverdown",
+  circle_open: "circleopen",
+  circle_close: "circleclose",
+  radial: "radial"
+};
+
+/** Zoom-through transition: the scale both clips reach at the cut. */
+const ZOOM_PEAK = 0.4;
+
+/** Soft-edged shape as a 0..255 geq expression over the frame (W, H, X, Y). */
+function maskExpression(p: Record<string, number | string>): string {
+  const n = (k: string) => Number(p[k]);
+  const x0 = n("x");
+  const y0 = n("y");
+  const x1 = Math.min(1, x0 + n("width"));
+  const y1 = Math.min(1, y0 + n("height"));
+  const feather = `max(0.5,${fmt(n("feather"))}*min(W,H))`;
+  let inside: string;
+  if (p.shape === "ellipse") {
+    const cx = `${fmt((x0 + x1) / 2)}*W`;
+    const cy = `${fmt((y0 + y1) / 2)}*H`;
+    const rx = `max(1,${fmt((x1 - x0) / 2)}*W)`;
+    const ry = `max(1,${fmt((y1 - y0) / 2)}*H)`;
+    inside = `(1-hypot((X-${cx})/${rx},(Y-${cy})/${ry}))*min(${rx},${ry})`;
+  } else {
+    inside = `min(min(X-${fmt(x0)}*W,${fmt(x1)}*W-X),min(Y-${fmt(y0)}*H,${fmt(y1)}*H-Y))`;
+  }
+  const v = `clip((${inside})/${feather},0,1)`;
+  return p.keep === "outside" ? `255*(1-${v})` : `255*${v}`;
+}
+
+/** Smooth, irregular displacement in pixels (sum of two sines). */
+function shakeExpression(amplitude: number, frequency: number, variable: string, axis: "x" | "y"): string {
+  const [f1, p1, f2, p2] = axis === "x" ? [1, 0, 2.31, 1.7] : [1.13, 0.6, 2.77, 2.9];
+  const w = 2 * Math.PI * frequency;
+  return `${fmt(amplitude)}*(0.6*sin(${fmt(w * f1)}*${variable}+${p1})+0.4*sin(${fmt(w * f2)}*${variable}+${p2}))`;
+}
+
+/** Eased 0..1 progress of `variable` through [from, from + length]. */
+function progress(variable: string, from: number, length: number): string {
+  const p = `clip((${variable}-${fmt(from)})/${fmt(length)},0,1)`;
+  return `(pow(${p},2)*(3-2*${p}))`;
 }
 
 interface Contribution {
@@ -383,7 +444,7 @@ export function compileProject(project: VideoProject, options: CompileOptions, f
         throw new StudioError("conflict", `Asset "${asset.name}" is ${asset.status}; the render would be incomplete.`, "Relink it with relink_asset, or remove its clips.");
       }
       const next = nextAdjacent(track, clip);
-      const tailTicks = next?.transitionIn?.type === "cross_dissolve" ? next.transitionIn.durationTicks : 0;
+      const tailTicks = next?.transitionIn && !isDipTransition(next.transitionIn.type) ? next.transitionIn.durationTicks : 0;
       const visibleEnd = clipEnd(clip) + tailTicks;
       if (clip.start >= range.end || visibleEnd <= range.start) continue;
       const wantsVideo = options.video && track.kind === "video" && !track.hidden && asset.media.hasVideo;
@@ -433,40 +494,147 @@ export function compileProject(project: VideoProject, options: CompileOptions, f
     let layer = 0;
     const visual = contributions.filter((c) => c.track.kind === "video" && !c.track.hidden && c.asset.media.hasVideo && options.video);
     visual.sort((a, b) => a.trackIndex - b.trackIndex || a.clip.start - b.clip.start);
+    const canvasSize = { width, height };
+    const frameSeconds = frameRate.den / frameRate.num;
     for (const c of visual) {
       const { clip } = c;
+      const L = `L${layer}`;
       const clipSeconds = clip.duration / TICKS_PER_SECOND;
       const visibleSeconds = (clip.duration + c.tailTicks) / TICKS_PER_SECOND;
-      const chain: string[] = [];
+      const startSeconds = (clip.start - origin) / TICKS_PER_SECOND;
+      const incoming = clip.transitionIn;
+      const inSeconds = incoming ? incoming.durationTicks / TICKS_PER_SECOND : 0;
+      const outgoing = nextAdjacent(c.track, clip)?.transitionIn;
+      const outSeconds = outgoing ? outgoing.durationTicks / TICKS_PER_SECOND : 0;
+      const enabled = (type: string) => clip.effects.filter((e) => e.enabled && e.type === type);
+      const shake = enabled("camera_shake")[0]?.params as Record<string, number | string> | undefined;
+
+      // Size: animated scale multiplies the size fitted at scale 1.
+      const scaleKeyed = isAnimated(clip, "scale");
+      let baseScale = scaleKeyed ? 1 : clip.transform.scale;
+      if (shake && shake.fill === "zoom") {
+        const a = Number(shake.amplitude);
+        baseScale *= Math.max((width + 2 * a) / width, (height + 2 * a) / height);
+      }
+      const size = fittedSize(clip, c.asset, canvasSize, baseScale);
+
+      const statements: string[] = [];
+      let chain: string[] = [];
+      let cur = `${c.inputIndex}:v:0`;
+      let step = 0;
+      const flush = (): string => {
+        const label = `${L}s${step++}`;
+        statements.push(`[${cur}]${chain.length ? chain.join(",") : "null"}[${label}]`);
+        chain = [];
+        cur = label;
+        return label;
+      };
+
       chain.push(`setpts=(PTS-STARTPTS)*${clip.speed.den}/${clip.speed.num}`);
       chain.push(`fps=${fps}`);
       chain.push(`trim=end=${visibleSeconds.toFixed(6)}`);
-      chain.push(...transformFilters(clip, c.asset, width, height));
+      chain.push(...baseFilters(clip, size));
+
+      // Shape masks multiply into the alpha channel.
+      const masks = enabled("mask");
+      if (masks.length) {
+        chain.push("format=yuva420p");
+        const frames = Math.ceil(visibleSeconds / frameSeconds) + 2;
+        masks.forEach((m, k) => {
+          const src = flush();
+          statements.push(`[${src}]split[${L}m${k}a][${L}m${k}b]`);
+          statements.push(`[${L}m${k}b]alphaextract[${L}m${k}al]`);
+          statements.push(
+            `color=c=black:s=${size.width}x${size.height}:r=${fps}:d=${fmt(frameSeconds)},format=gray,geq=lum='${maskExpression(m.params as Record<string, number | string>)}',loop=loop=${frames}:size=1:start=0[${L}m${k}sh]`
+          );
+          statements.push(`[${L}m${k}al][${L}m${k}sh]blend=all_mode=multiply:shortest=1[${L}m${k}mul]`);
+          statements.push(`[${L}m${k}a][${L}m${k}mul]alphamerge[${L}m${k}out]`);
+          cur = `${L}m${k}out`;
+        });
+      }
+
       const fx = videoEffectFilters(clip.effects, clipSeconds, `lut${layer}`);
       chain.push(...fx.pre);
-      // Dip to black: this clip fades up from black over the first half.
-      if (clip.transitionIn?.type === "dip_to_black") {
-        const half = clip.transitionIn.durationTicks / 2 / TICKS_PER_SECOND;
-        chain.push(`fade=t=in:st=0:d=${half.toFixed(6)}`);
+      // Dips: this clip fades up from the colour over the first half, the previous one down over its last half.
+      if (incoming && isDipTransition(incoming.type)) {
+        chain.push(`fade=t=in:st=0:d=${fmt(inSeconds / 2)}:color=${incoming.type === "dip_to_white" ? "white" : "black"}`);
       }
-      const next = nextAdjacent(c.track, clip);
-      if (next?.transitionIn?.type === "dip_to_black") {
-        const half = next.transitionIn.durationTicks / 2 / TICKS_PER_SECOND;
-        chain.push(`fade=t=out:st=${(clipSeconds - half).toFixed(6)}:d=${half.toFixed(6)}`);
+      if (outgoing && isDipTransition(outgoing.type)) {
+        chain.push(`fade=t=out:st=${fmt(clipSeconds - outSeconds / 2)}:d=${fmt(outSeconds / 2)}:color=${outgoing.type === "dip_to_white" ? "white" : "black"}`);
       }
       chain.push("format=yuva420p");
       chain.push(...fx.alpha);
-      if (clip.transitionIn?.type === "cross_dissolve") {
-        chain.push(`fade=t=in:st=0:d=${(clip.transitionIn.durationTicks / TICKS_PER_SECOND).toFixed(6)}:alpha=1`);
+
+      if (incoming && (incoming.type === "cross_dissolve" || incoming.type === "zoom")) {
+        chain.push(`fade=t=in:st=0:d=${fmt(inSeconds)}:alpha=1`);
       }
-      if (clip.transform.opacity < 1) chain.push(`colorchannelmixer=aa=${clip.transform.opacity}`);
+      const reveal = incoming ? XFADE_REVEALS[incoming.type] : undefined;
+      if (incoming && reveal) {
+        const src = flush();
+        statements.push(`color=c=black@0:s=${size.width}x${size.height}:r=${fps}:d=${fmt(inSeconds + 2 * frameSeconds)},format=yuva420p[${L}clear]`);
+        statements.push(`[${L}clear][${src}]xfade=transition=${reveal}:duration=${fmt(inSeconds)}:offset=0[${L}rev]`);
+        cur = `${L}rev`;
+      }
+
+      // Animated scale: keyframes times zoom-through factors.
+      const factors: string[] = [];
+      if (scaleKeyed) factors.push(`(${keyframeExpression(propertyKeyframes(clip, "scale"), 1)!})`);
+      if (incoming?.type === "zoom") factors.push(`if(lt(t,${fmt(inSeconds)}),1+${ZOOM_PEAK}*pow(1-t/${fmt(inSeconds)},2),1)`);
+      if (outgoing?.type === "zoom" && c.tailTicks > 0) factors.push(`if(gt(t,${fmt(clipSeconds)}),1+${ZOOM_PEAK}*pow(min(1,(t-${fmt(clipSeconds)})/${fmt(outSeconds)}),2),1)`);
+      if (factors.length) {
+        const f = factors.join("*");
+        chain.push(`scale=w='max(2,2*trunc(${size.width}*${f}/2))':h='max(2,2*trunc(${size.height}*${f}/2))':eval=frame`);
+      }
+
+      // Opacity: keyframes are sent frame by frame to a named colorchannelmixer.
+      const opacityKeys = propertyKeyframes(clip, "opacity");
+      if (opacityKeys.length) {
+        const name = `colorchannelmixer@op${layer}`;
+        const commands: string[] = [];
+        let last = Number.NaN;
+        const frames = Math.ceil(visibleSeconds / frameSeconds);
+        for (let k = 0; k <= frames; k++) {
+          const at = k * frameSeconds;
+          const v = keyframeValueAt(opacityKeys, Math.round(at * TICKS_PER_SECOND))!;
+          if (Math.abs(v - last) < 0.002) continue;
+          last = v;
+          commands.push(`${fmt(Math.max(0, at - frameSeconds / 4))} ${name} aa ${v.toFixed(4)}`);
+        }
+        const first = keyframeValueAt(opacityKeys, 0)!;
+        if (commands.length > 1) chain.push(`sendcmd=c='${commands.join(";")}'`);
+        chain.push(`${name}=aa=${first.toFixed(4)}`);
+      } else if (clip.transform.opacity < 1) {
+        chain.push(`colorchannelmixer=aa=${clip.transform.opacity}`);
+      }
       chain.push(`setpts=PTS+${t(clip.start - origin)}/TB`);
-      const label = `v${layer}`;
-      graph.push(`[${c.inputIndex}:v:0]${chain.join(",")}[${label}]`);
-      const x = `(main_w-overlay_w)/2+${Math.round(clip.transform.offsetX)}`;
-      const y = `(main_h-overlay_h)/2+${Math.round(clip.transform.offsetY)}`;
+      const label = flush();
+
+      // Position: overlay evaluates x/y per frame on the canvas clock; tl is clip-local time.
+      const tl = `(t-${fmt(startSeconds)})`;
+      const offsetTerm = (property: "offset_x" | "offset_y", fallback: number): string =>
+        isAnimated(clip, property) ? `(${keyframeExpression(propertyKeyframes(clip, property), 1, tl)!})` : `${Math.round(fallback)}`;
+      const xs = [`(main_w-overlay_w)/2`, offsetTerm("offset_x", clip.transform.offsetX)];
+      const ys = [`(main_h-overlay_h)/2`, offsetTerm("offset_y", clip.transform.offsetY)];
+      if (shake) {
+        xs.push(shakeExpression(Number(shake.amplitude), Number(shake.frequency), tl, "x"));
+        ys.push(shakeExpression(Number(shake.amplitude), Number(shake.frequency), tl, "y"));
+      }
+      const push = (type: string | undefined, sign: 1 | -1, from: number, length: number) => {
+        if (!type?.startsWith("push_")) return;
+        const dir = type.slice(5);
+        // Incoming (sign 1): from the far side to rest. Outgoing (sign -1): from rest out of frame.
+        // FFmpeg's parser rejects "+-name", so negative terms are written as (0-...).
+        const amount = (extent: string) => (sign === 1 ? `${extent}*(1-${progress(tl, from, length)})` : `0-${extent}*${progress(tl, from, length)}`);
+        if (dir === "left") xs.push(amount("main_w"));
+        else if (dir === "right") xs.push(`0-(${amount("main_w")})`);
+        else if (dir === "up") ys.push(amount("main_h"));
+        else ys.push(`0-(${amount("main_h")})`);
+      };
+      push(incoming?.type, 1, 0, inSeconds);
+      if (c.tailTicks > 0) push(outgoing?.type, -1, clipSeconds, outSeconds);
       const nextBase = `base${layer + 1}`;
-      graph.push(`[${base}][${label}]overlay=x=${x}:y=${y}:eof_action=pass:format=auto[${nextBase}]`);
+      statements.push(`[${base}][${label}]overlay=x='${xs.map((v) => `(${v})`).join("+")}':y='${ys.map((v) => `(${v})`).join("+")}':eof_action=pass:format=auto[${nextBase}]`);
+      graph.push(...statements);
       base = nextBase;
       layer++;
     }
@@ -501,13 +669,13 @@ export function compileProject(project: VideoProject, options: CompileOptions, f
       else if (Math.abs(gain - 1) > 1e-6) chain.push(`volume=${gain.toFixed(6)}`);
       chain.push(...audioEffectFilters(clip.effects, clipSeconds));
       if (clip.transitionIn) {
-        const d = clip.transitionIn.durationTicks / TICKS_PER_SECOND / (clip.transitionIn.type === "dip_to_black" ? 2 : 1);
+        const d = clip.transitionIn.durationTicks / TICKS_PER_SECOND / (isDipTransition(clip.transitionIn.type) ? 2 : 1);
         chain.push(`afade=t=in:st=0:d=${d.toFixed(6)}`);
       }
       const next = nextAdjacent(c.track, clip);
-      if (next?.transitionIn?.type === "cross_dissolve") {
+      if (next?.transitionIn && !isDipTransition(next.transitionIn.type)) {
         chain.push(`afade=t=out:st=${clipSeconds.toFixed(6)}:d=${(next.transitionIn.durationTicks / TICKS_PER_SECOND).toFixed(6)}`);
-      } else if (next?.transitionIn?.type === "dip_to_black") {
+      } else if (next?.transitionIn) {
         const half = next.transitionIn.durationTicks / 2 / TICKS_PER_SECOND;
         chain.push(`afade=t=out:st=${(clipSeconds - half).toFixed(6)}:d=${half.toFixed(6)}`);
       }

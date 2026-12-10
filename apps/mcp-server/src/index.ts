@@ -17,6 +17,7 @@ import { mediaTools } from "./tools/media.js";
 import { planningTools } from "./tools/planning.js";
 import { projectTools } from "./tools/project.js";
 import { qaTools } from "./tools/qa.js";
+import { motionTools } from "./tools/motion.js";
 import { reframeTools } from "./tools/reframe.js";
 import { aiTools } from "./tools/ai.js";
 import { renderTools } from "./tools/render.js";
@@ -34,7 +35,8 @@ Workflow: create_project -> import_media (absolute paths inside the allowed fold
 - Audio: audio_quality_report (asset, timeline mix or file) finds clipping, noise, level problems; enhance_audio / apply_effect fix them. detect_beats + synchronize_to_music cut to music.
 - Colour: analyze_colors measures; apply_color_correction (auto or manual), match_color_grade, apply_lut change; generate_color_scopes and render_before_after show the result. Look at the images before calling a grade good.
 - Automatic edits (remove_silence, remove_fillers, synchronize_to_music, generate_highlights, create_edit_plan with jump_cuts / remove_repeated_takes / highlights) only propose a plan. Show it to the user and apply it with apply_edit_plan after approval. generate_edit_alternatives makes several lengths; suggest_broll says where cut-aways would help.
-- reframe_video makes a vertical (or 4:5, square) copy with one crop per shot; look at its crop map before trusting it.
+- reframe_video makes a vertical (or 4:5, square) copy with a crop per shot (motion: "follow" pans within shots); look at its crop map before trusting it.
+- Motion: add_keyframe animates scale, offset_x/offset_y and opacity with easing; animate_clip adds Ken Burns zooms and pans; speed_ramp changes speed gradually; track_motion follows a region and can make another clip move with it. Transitions include wipes, slides, pushes, zoom and shape reveals; effects include mask and camera_shake.
 - Optional AI analysis: detect_text (OCR), describe_scenes and translate_subtitles (local Ollama, off by default), search_video_content over transcripts, on-screen text and descriptions. All are AI interpretations; list_available_models shows what is installed and each model's licence.
 - Renders and analyses run as jobs; follow them with get_render_status.
 - Analysis results are measurements with provenance; do not present guesses as measurements. Only describe frames you have actually looked at (render_frame, generate_contact_sheet).
@@ -45,7 +47,7 @@ Workflow: create_project -> import_media (absolute paths inside the allowed fold
 export function createServerFactory(studio: Studio): () => McpServer {
   return () => {
     const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION }, { instructions: INSTRUCTIONS });
-    for (const module of [projectTools, mediaTools, timelineTools, analysisTools, audioTools, colorTools, wordTools, voiceTools, planningTools, reframeTools, aiTools, renderTools, qaTools, systemTools]) module(server, studio);
+    for (const module of [projectTools, mediaTools, timelineTools, analysisTools, audioTools, colorTools, wordTools, voiceTools, planningTools, motionTools, reframeTools, aiTools, renderTools, qaTools, systemTools]) module(server, studio);
     registerResources(server, studio);
     registerPrompts(server);
     return server;
