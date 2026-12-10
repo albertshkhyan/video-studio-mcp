@@ -46,7 +46,7 @@ Moved to later milestones: OpenColorIO effect (when FFmpeg builds include it), p
 
 Moved to later milestones: crops that pan within a shot (needs keyframed position), face and object detection with boxes, embedding-based semantic search and summaries, speaker diarization, narration synced to scenes, subjective quality review by a vision model.
 
-## 0.5: Studio and interchange (in progress)
+## 0.5: Studio and interchange (done)
 
 - Done: visual studio (`apps/studio`, opened with `open_studio` or `video-studio studio`): media library, source and program monitors, multi-track timeline with drag, trim, ripple, roll, slip, slide, snapping, zoom, waveforms and thumbnails, inspector, effects and transitions, colour controls, mixer, subtitle editor, history and snapshots, render queue, and an assistant panel (requests to the agent, plan preview and approval, analysis, transcript search, before/after, activity log). Every edit is a call to the server's own tools; no timeline logic lives in the frontend
 - Done: wipes, slides, pushes, zoom and shape transitions; keyframed scale, position and opacity with easing (Ken Burns, crops that pan within a shot); shape masks; camera shake; stepped speed ramps; motion tracking that can drive another clip
