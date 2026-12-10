@@ -55,3 +55,13 @@ Moved to later milestones: crops that pan within a shot (needs keyframed positio
 - Done: CLI (`apps/cli`) for scripted renders, deliveries and any tool call
 - Done: narration synced to scenes (in `build_demo_project`: scenes lengthen to fit the spoken narration) and `synchronize_narration` for any narration track (to markers, shot changes or given times, with optional speed-up within a limit)
 - Done: speaker diarization through an optional sherpa-onnx adapter (`detect_speakers`, `rename_speakers`): speaker turns as AI interpretations, speaker-labelled transcripts, search by speaker, speakers in VTT and ASS captions, model licences recorded and non-commercial licences flagged
+
+## 0.6: Complete toolset and production readiness (in progress)
+
+Closes the remaining gaps against the original brief: the tools it lists that do not exist yet, the performance work, and the production skills.
+
+- Done: audio levels: `normalize_audio` (each clip measured with EBU R128 and brought to a loudness target with non-destructive gain, capped by true peak) and `mix_audio` (track levels, mute and solo, per-track loudness targets, optional validated WAV or MP3 mixdown)
+- Remaining tools: `suggest_cuts` (read-only cut suggestions with reasons, before any plan), `preview_project` (fast reduced-resolution preview of the whole timeline), `export_project` (portable project package with a media manifest and hashes), `list_renderers`, `generate_video_summary` (structured outline from measured analyses and transcripts; optional narrative from a local text model)
+- Performance: content-addressed cache for rendered frames and segments, configurable job concurrency, a benchmark script on real media fixtures
+- `skills/`: production skills for agents (editing, storytelling, composition, shot selection, rhythm, continuity, sound design, colour, short-form, product videos, tutorials, screen recordings, captions, accessibility, QA, export, licensing), each with rules, examples, anti-patterns and validation criteria
+- Optional object and face detection adapter with a licence-checked model, for `detect_objects`

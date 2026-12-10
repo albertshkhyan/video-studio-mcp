@@ -187,6 +187,8 @@ Results are stored per project with timestamps in source time, confidence scores
 
 It then turns the numbers into issues with severities and suggestions. For the timeline it first renders the mix to a temporary WAV. The thresholds are conventions, so the report says so.
 
+**Levels** (`normalize_audio`, `mix_audio`) measure each clip's source range with `ebur128` on the original media (identical ranges once, two at a time) and set clip or track volume; nothing is rendered. `loudnessGain` (media-engine, pure) takes the gain to the target, lowered if the true peak would pass the ceiling or the boost would pass the maximum, and says which limit applied. A track's loudness is estimated from its clips as a duration-weighted energy average (`combineLoudness`), which ignores the gate across clips; volume keyframes are not included. Gains are written only if the measured clips are unchanged when the job finishes. The engine test renders a normalised clip and measures the WAV against the prediction.
+
 ## Colour
 
 - **Measuring.** Frames are decoded to 256×144 RGB on a pipe. `colorStats` computes per-channel means, spreads and 0.5/99.5 % points, luma percentiles, crushed or clipped shares, saturation and the mean Cb/Cr lean.

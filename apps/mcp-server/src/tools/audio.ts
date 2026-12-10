@@ -1,9 +1,10 @@
 import { rm } from "node:fs/promises";
 import * as z from "zod/v4";
 import { StudioError } from "@video-studio/core";
-import { type AudioQualityReport, analyzeAudioQuality, probeMedia, renderProject } from "@video-studio/media-engine";
-import { getEffectDefinition } from "@video-studio/project-schema";
-import { applyEffect, projectDuration, requireAsset, requireClip, updateEffect } from "@video-studio/timeline";
+import { type AudioQualityReport, type GainDecision, analyzeAudioQuality, dbToGain, gainToDb, loudnessGain, probeMedia, renderProject } from "@video-studio/media-engine";
+import { type Clip, getEffectDefinition } from "@video-studio/project-schema";
+import { applyEffect, findClip, projectDuration, requireAsset, requireClip, requireTrack, updateEffect } from "@video-studio/timeline";
+import { type ClipLevel, audibleClips, measureClipLevels, trackLevel } from "../levels.js";
 import { ExpectedRevision, Seconds, WaitSeconds, checkRevision, jobView, respond, sec, ticks, waitForJob } from "../util.js";
 import { projectHeader } from "../views.js";
 import { ProjectId } from "./project.js";
@@ -208,6 +209,275 @@ For music or effects use apply_effect with equalizer, compressor, limiter, high_
             next_step: "Listen with render_segment, and compare audio_quality_report before and after (asset vs timeline)."
           }
         };
+      })
+  );
+
+  server.registerTool(
+    "normalize_audio",
+    {
+      title: "Normalize audio levels",
+      description: `Measure the audio of clips (EBU R128 integrated loudness and true peak, on the original media) and set gain so they play at a loudness target, as one undoable edit. Nothing is rendered and no media changes.
+mode "clips": each clip's volume brings that clip to the target (consistent dialogue across takes). mode "tracks": one track volume brings the whole track to the target and keeps the balance between its clips.
+The gain never pushes the true peak above true_peak_db and never boosts by more than max_gain_db; the result says which limit applied. Clips shorter than 1 s, silent clips and offline media are left alone and listed. Volume keyframes (ducking, fades) still apply on top. dry_run: only report. For the export's overall loudness use render_video settings.loudness; to balance tracks against each other use mix_audio.`,
+      inputSchema: z.strictObject({
+        project_id: ProjectId,
+        mode: z.enum(["clips", "tracks"]).default("clips"),
+        track_ids: z.array(z.string().min(1).max(64)).min(1).max(64).optional().describe("Tracks to normalise (default: every unmuted video and audio track)"),
+        clip_ids: z.array(z.string().min(1).max(64)).min(1).max(500).optional().describe("mode clips: only these clips"),
+        target_lufs: z.number().min(-40).max(-5).default(-16).describe("-16 LUFS suits online video and podcasts, -23/-24 broadcast"),
+        true_peak_db: z.number().min(-9).max(0).default(-1),
+        max_gain_db: z.number().min(0).max(18).default(12),
+        dry_run: z.boolean().default(false),
+        expected_revision: ExpectedRevision,
+        wait_seconds: WaitSeconds
+      }),
+      annotations: EDIT
+    },
+    async (args, ctx) =>
+      respond(async () => {
+        const project = await store.load(args.project_id);
+        checkRevision(project, args.expected_revision);
+        if (args.clip_ids && args.mode !== "clips") throw new StudioError("invalid_input", 'clip_ids only works with mode "clips".');
+        const trackSet = args.track_ids ? new Set(args.track_ids) : undefined;
+        for (const id of trackSet ?? []) {
+          if (requireTrack(project, id).kind === "subtitle") throw new StudioError("invalid_input", `Track ${id} is a subtitle track.`);
+        }
+        let targets = audibleClips(project, trackSet);
+        if (args.clip_ids) {
+          for (const id of args.clip_ids) requireClip(project, id);
+          const want = new Set(args.clip_ids);
+          targets = audibleClips(project, new Set(project.tracks.map((t) => t.id))).filter((c) => want.has(c.clip.id));
+        }
+        if (targets.length === 0) throw new StudioError("not_found", "No audible clips to normalise.", "Check that the clips are enabled, have audio and are on unmuted tracks (or name the tracks).");
+        const job = jobs.submit(
+          "analysis",
+          `Normalize audio (${targets.length} clip(s), ${args.target_lufs} LUFS)`,
+          async (jctx) => {
+            const levels = await measureClipLevels(studio, project, targets, { signal: jctx.signal, onProgress: (f, m) => jctx.progress(f * 0.9, m) });
+            const skipped: Array<{ clip_id?: string; track_id?: string; reason: string }> = levels.flatMap((l) => (l.ok ? [] : [{ clip_id: l.clipId, reason: l.reason }]));
+            const limits = { targetLufs: args.target_lufs, ceilingDbtp: args.true_peak_db, maxGainDb: args.max_gain_db };
+            type Change = { id: string; trackId: string; from: number; to: number; measuredLufs: number; decision: GainDecision; fingerprint: string };
+            const changes: Change[] = [];
+            const tracks = new Map(project.tracks.map((t) => [t.id, t]));
+            const clipKey = (c: Clip) => `${c.assetId}:${c.sourceIn}:${c.duration}:${c.speed.num}/${c.speed.den}`;
+            if (args.mode === "clips") {
+              const clips = new Map(targets.map((t) => [t.clip.id, t.clip]));
+              for (const l of levels) {
+                if (!l.ok) continue;
+                const track = tracks.get(l.trackId)!;
+                const clip = clips.get(l.clipId)!;
+                const trackDb = gainToDb(track.volume);
+                if (!Number.isFinite(trackDb)) {
+                  skipped.push({ clip_id: l.clipId, reason: "its track volume is 0" });
+                  continue;
+                }
+                const decision = loudnessGain({ ...limits, measuredLufs: l.lufs + trackDb, truePeakDbtp: l.peak === null ? null : l.peak + trackDb });
+                changes.push({ id: clip.id, trackId: track.id, from: clip.volume, to: Math.min(8, dbToGain(decision.gainDb)), measuredLufs: l.lufs, decision, fingerprint: clipKey(clip) });
+              }
+            } else {
+              for (const track of new Set(targets.map((t) => t.track))) {
+                const level = trackLevel(track, levels, 0);
+                if (level.lufs === null) {
+                  skipped.push({ track_id: track.id, reason: "no clip on it could be measured" });
+                  continue;
+                }
+                const decision = loudnessGain({ ...limits, measuredLufs: level.lufs, truePeakDbtp: level.peak });
+                const fingerprint = track.clips.map(clipKey).join("|") + `|${track.clips.map((c) => c.volume).join(",")}`;
+                changes.push({ id: track.id, trackId: track.id, from: track.volume, to: Math.min(8, dbToGain(decision.gainDb)), measuredLufs: level.lufs, decision, fingerprint });
+              }
+            }
+            jctx.progress(0.95, "Setting levels");
+            let header = projectHeader(project);
+            const warnings: string[] = [];
+            if (!args.dry_run && changes.length) {
+              const out = await store.mutate(project.id, `Normalize audio to ${args.target_lufs} LUFS (${args.mode})`, (draft, tools) => {
+                let applied = 0;
+                for (const c of changes) {
+                  if (args.mode === "clips") {
+                    const found = findClip(draft, c.id);
+                    if (!found || clipKey(found.clip) !== c.fingerprint) {
+                      tools.warn(`Clip ${c.id} changed while it was measured; its level was not set.`);
+                      continue;
+                    }
+                    found.clip.volume = c.to;
+                  } else {
+                    const track = draft.tracks.find((t) => t.id === c.id);
+                    if (!track || track.clips.map(clipKey).join("|") + `|${track.clips.map((x) => x.volume).join(",")}` !== c.fingerprint) {
+                      tools.warn(`Track ${c.id} changed while it was measured; its level was not set.`);
+                      continue;
+                    }
+                    track.volume = c.to;
+                  }
+                  applied++;
+                }
+                if (applied === 0) throw new StudioError("conflict", "Everything changed while it was measured; nothing was set.", "Run normalize_audio again.");
+              });
+              header = projectHeader(out.project);
+              warnings.push(...out.warnings);
+            }
+            const round = (x: number) => Math.round(x * 100) / 100;
+            return {
+              ...header,
+              mode: args.mode,
+              target_lufs: args.target_lufs,
+              true_peak_db: args.true_peak_db,
+              applied: !args.dry_run && changes.length > 0,
+              [args.mode === "clips" ? "clips" : "tracks"]: changes.map((c) => ({
+                [args.mode === "clips" ? "clip_id" : "track_id"]: c.id,
+                ...(args.mode === "clips" ? { track_id: c.trackId } : {}),
+                measured_lufs: round(c.measuredLufs),
+                gain_db: c.decision.gainDb,
+                volume: { from: round(c.from), to: round(c.to) },
+                limited_by: c.decision.limitedBy,
+                result_lufs: c.decision.resultLufs,
+                result_true_peak_db: c.decision.resultPeakDbtp
+              })),
+              ...(skipped.length ? { skipped: skipped.slice(0, 100) } : {}),
+              ...(warnings.length ? { warnings } : {}),
+              provenance: "measured (EBU R128 via FFmpeg ebur128); results are predictions from the measured numbers, before volume keyframes",
+              next_step: args.dry_run
+                ? "Run again without dry_run to set these levels."
+                : "Check the mix with audio_quality_report (timeline: true) and listen with render_segment; undo reverts."
+            };
+          },
+          { projectId: project.id, params: { mode: args.mode, target_lufs: args.target_lufs, clips: targets.length } }
+        );
+        return { data: jobView(await waitForJob(jobs, job.id, args.wait_seconds, ctx.mcpReq.signal)) };
+      })
+  );
+
+  server.registerTool(
+    "mix_audio",
+    {
+      title: "Mix audio tracks",
+      description: `Set the balance between tracks in one undoable edit: track level in dB, a measured loudness target per track, or a level relative to another track (e.g. music 12 LU under dialogue), plus mute and solo. Per track give at most one of gain_db, target_lufs or relative_to.
+Targets are measured (EBU R128 on each clip's original media, clip volumes included, volume keyframes not) and capped so the track's true peak stays under true_peak_db; measuring runs as a job. Explicit gain_db, mute and solo apply at once.
+The timeline mixes all audible tracks on render. For a mixdown file use render_video with preset audio_wav or audio_mp3 (settings.loudness sets the master loudness), and audio_quality_report with timeline: true to check it.
+Example: {tracks: [{track_id: <dialogue>, target_lufs: -16}, {track_id: <music>, relative_to: {track_id: <dialogue>, offset_lu: -12}}]}.`,
+      inputSchema: z.strictObject({
+        project_id: ProjectId,
+        tracks: z
+          .array(
+            z.strictObject({
+              track_id: z.string().min(1).max(64),
+              gain_db: z.number().min(-60).max(18).optional().describe("Track level in dB, 0 = unity"),
+              target_lufs: z.number().min(-60).max(-5).optional().describe("Level so the track measures this loudness"),
+              relative_to: z
+                .strictObject({ track_id: z.string().min(1).max(64), offset_lu: z.number().min(-40).max(10) })
+                .optional()
+                .describe("Level this many LU from another track's loudness (after that track's own change)"),
+              muted: z.boolean().optional(),
+              solo: z.boolean().optional()
+            })
+          )
+          .min(1)
+          .max(64),
+        true_peak_db: z.number().min(-9).max(0).default(-1),
+        dry_run: z.boolean().default(false),
+        expected_revision: ExpectedRevision,
+        wait_seconds: WaitSeconds
+      }),
+      annotations: EDIT
+    },
+    async (args, ctx) =>
+      respond(async () => {
+        const project = await store.load(args.project_id);
+        checkRevision(project, args.expected_revision);
+        const byId = new Map(args.tracks.map((t) => [t.track_id, t]));
+        if (byId.size !== args.tracks.length) throw new StudioError("invalid_input", "A track is listed twice.");
+        for (const t of args.tracks) {
+          const track = requireTrack(project, t.track_id);
+          if (track.kind === "subtitle") throw new StudioError("invalid_input", `Track "${track.name}" is a subtitle track and has no audio.`);
+          if ([t.gain_db, t.target_lufs, t.relative_to].filter((x) => x !== undefined).length > 1) {
+            throw new StudioError("invalid_input", `Track "${track.name}": give only one of gain_db, target_lufs or relative_to.`);
+          }
+          if (t.relative_to) {
+            if (t.relative_to.track_id === t.track_id) throw new StudioError("invalid_input", "A track cannot be relative to itself.");
+            if (requireTrack(project, t.relative_to.track_id).kind === "subtitle") throw new StudioError("invalid_input", "relative_to must name a video or audio track.");
+            if (byId.get(t.relative_to.track_id)?.relative_to) throw new StudioError("invalid_input", `Track "${track.name}" is relative to a track that is itself relative; point both at the same reference.`);
+          }
+        }
+        const measured = new Set(args.tracks.flatMap((t) => (t.target_lufs !== undefined ? [t.track_id] : t.relative_to ? [t.track_id, t.relative_to.track_id] : [])));
+
+        const plan = (levels: readonly ClipLevel[] | undefined) => {
+          const gains = new Map<string, number>();
+          const notes = new Map<string, { estimated_lufs: number | null; estimated_true_peak_db: number | null; limited_by?: string }>();
+          const levelOf = (trackId: string, gainDb?: number) => trackLevel(project.tracks.find((t) => t.id === trackId)!, levels ?? [], gainDb);
+          const decide = (t: (typeof args.tracks)[number], targetLufs: number) => {
+            const level = levelOf(t.track_id, 0);
+            if (level.lufs === null) throw new StudioError("not_found", `Nothing on track ${t.track_id} could be measured (no audible clips of 1 s or more).`);
+            const d = loudnessGain({ measuredLufs: level.lufs, truePeakDbtp: level.peak, targetLufs, ceilingDbtp: args.true_peak_db, maxGainDb: 18 });
+            gains.set(t.track_id, d.gainDb);
+            notes.set(t.track_id, { estimated_lufs: d.resultLufs, estimated_true_peak_db: d.resultPeakDbtp, limited_by: d.limitedBy });
+          };
+          for (const t of args.tracks) {
+            if (t.gain_db !== undefined) gains.set(t.track_id, t.gain_db);
+            else if (t.target_lufs !== undefined) decide(t, t.target_lufs);
+          }
+          for (const t of args.tracks) {
+            if (!t.relative_to) continue;
+            const ref = levelOf(t.relative_to.track_id, gains.get(t.relative_to.track_id));
+            if (ref.lufs === null) throw new StudioError("not_found", `Nothing on the reference track ${t.relative_to.track_id} could be measured.`);
+            decide(t, ref.lufs + t.relative_to.offset_lu);
+          }
+          return { gains, notes };
+        };
+
+        const apply = async (levels: readonly ClipLevel[] | undefined) => {
+          const { gains, notes } = plan(levels);
+          const before = new Map(project.tracks.map((t) => [t.id, { volume: t.volume, muted: t.muted, solo: t.solo }]));
+          let header = projectHeader(project);
+          const warnings: string[] = [];
+          let after = before;
+          if (!args.dry_run) {
+            const out = await store.mutate(project.id, `Mix audio (${args.tracks.length} track(s))`, (draft) => {
+              for (const t of args.tracks) {
+                const track = requireTrack(draft, t.track_id);
+                const gain = gains.get(t.track_id);
+                if (gain !== undefined) track.volume = Math.min(8, dbToGain(gain));
+                if (t.muted !== undefined) track.muted = t.muted;
+                if (t.solo !== undefined) track.solo = t.solo;
+              }
+            });
+            header = projectHeader(out.project);
+            warnings.push(...out.warnings);
+            after = new Map(out.project.tracks.map((t) => [t.id, { volume: t.volume, muted: t.muted, solo: t.solo }]));
+          }
+          const db = (v: number) => (v > 0 ? Math.round(gainToDb(v) * 10) / 10 : "-inf");
+          const soloed = [...after.values()].some((s) => s.solo);
+          if (soloed) warnings.push("A track is soloed: only soloed tracks are heard until solo is turned off.");
+          return {
+            ...header,
+            applied: !args.dry_run,
+            tracks: args.tracks.map((t) => {
+              const b = before.get(t.track_id)!;
+              const a = args.dry_run ? { ...b, volume: gains.has(t.track_id) ? dbToGain(gains.get(t.track_id)!) : b.volume, muted: t.muted ?? b.muted, solo: t.solo ?? b.solo } : after.get(t.track_id)!;
+              return {
+                track_id: t.track_id,
+                name: project.tracks.find((x) => x.id === t.track_id)!.name,
+                level_db: { from: db(b.volume), to: db(a.volume) },
+                muted: a.muted,
+                solo: a.solo,
+                ...(notes.get(t.track_id) ?? {})
+              };
+            }),
+            ...(warnings.length ? { warnings } : {}),
+            ...(measured.size ? { provenance: "measured (EBU R128); loudness after the change is an estimate from per-clip measurements, before volume keyframes" } : {}),
+            next_step: args.dry_run
+              ? "Run again without dry_run to set these levels."
+              : "Check with audio_quality_report (timeline: true); export a mixdown with render_video preset audio_wav or audio_mp3; undo reverts."
+          };
+        };
+
+        if (measured.size === 0) return { data: await apply(undefined) };
+        const clips = audibleClips(project, measured);
+        const job = jobs.submit(
+          "analysis",
+          `Mix audio (measuring ${measured.size} track(s))`,
+          async (jctx) => apply(await measureClipLevels(studio, project, clips, { signal: jctx.signal, onProgress: (f, m) => jctx.progress(f * 0.9, m) })),
+          { projectId: project.id, params: { tracks: args.tracks.length } }
+        );
+        return { data: jobView(await waitForJob(jobs, job.id, args.wait_seconds, ctx.mcpReq.signal)) };
       })
   );
 };

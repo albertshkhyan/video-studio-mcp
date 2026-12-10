@@ -116,7 +116,7 @@ Relative paths in the config file are resolved from the config file's folder, an
 | Analysis | `analyze_video` `detect_silence` `detect_scenes` `detect_black_frames` `detect_frozen_frames` `detect_blurry_frames` `detect_beats` `track_motion` `analyze_audio` `get_analysis` |
 | AI analysis (optional) | `detect_text` (OCR) `describe_scenes` (local vision model) `search_video_content` `list_available_models` |
 | Quality | `run_quality_check` (timeline checks, optional render or file checks, contact sheet, JSON and Markdown report) |
-| Audio | `audio_quality_report` (asset, timeline mix or file) `enhance_audio` `apply_audio_ducking` `generate_waveform` `extract_audio` |
+| Audio | `audio_quality_report` (asset, timeline mix or file) `enhance_audio` `normalize_audio` `mix_audio` `apply_audio_ducking` `generate_waveform` `extract_audio` |
 | Colour | `analyze_colors` `apply_color_correction` (auto or manual) `match_color_grade` `apply_lut` `generate_color_scopes` `render_before_after` |
 | Automatic editing | `create_edit_plan` (remove_silence, remove_words, keep_segments, snap_to_beats, jump_cuts, remove_repeated_takes, highlights) `remove_silence` `remove_fillers` `synchronize_to_music` `generate_highlights` `generate_edit_alternatives` `suggest_broll` `reframe_video` (fixed or following crops) `preview_edit_plan` `apply_edit_plan` `reject_edit_plan` `list_edit_plans` |
 | Speech and captions | `transcribe_audio` `get_transcript` `search_transcript` `generate_subtitles` `apply_caption_style` `translate_subtitles` (local model) `remove_fillers` `detect_speakers` `rename_speakers` `list_voices` `generate_narration` `synchronize_narration` `apply_audio_ducking` |

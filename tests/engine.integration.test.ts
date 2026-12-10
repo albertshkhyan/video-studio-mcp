@@ -22,7 +22,10 @@ import {
   detectScenes,
   detectSilence,
   getPreset,
+  loudnessGain,
   measureLoudness,
+  measureRangeLoudness,
+  dbToGain,
   renderFrame,
   renderProject,
   waveform
@@ -211,5 +214,32 @@ describe.skipIf(!hasFfmpeg)("media engine (real FFmpeg)", () => {
     const graded = colorStats(await frameRgb(ffmpeg, result.output, 1));
     expect(graded.luma.mean).toBeGreaterThan(plain.luma.mean + 0.05);
     expect(usable.length).toBeGreaterThanOrEqual(8);
+  });
+
+  it("measures a range's loudness and a gain that reaches the target", async () => {
+    const now = new Date().toISOString();
+    const music = await buildAsset(ffmpeg, path.join(fixtures, "music.wav"), { id: randomId("asset"), now, maxBytes: 1e12 });
+    const whole = await measureLoudness(ffmpeg, music);
+    const range = await measureRangeLoudness(ffmpeg, music.path, { start: 0, duration: music.media.durationTicks });
+    expect(range.integratedLufs).not.toBeNull();
+    expect(Math.abs(range.integratedLufs! - Number(whole.summary.integratedLufs))).toBeLessThan(0.2);
+    const part = await measureRangeLoudness(ffmpeg, music.path, { start: 2 * S, duration: 3 * S });
+    expect(part.seconds).toBeCloseTo(3, 3);
+    expect(part.integratedLufs).not.toBeNull();
+
+    // Apply the gain as clip volume, render, and measure the result.
+    const decision = loudnessGain({ measuredLufs: part.integratedLufs!, truePeakDbtp: part.truePeakDbtp, targetLufs: -20, ceilingDbtp: -1, maxGainDb: 18 });
+    const project = await store.create({ name: "Levels", settings: { width: 640, height: 360, frameRate: { num: 25, den: 1 } } });
+    const built = await store.mutate(project.id, "levels", (p, tools) => {
+      p.assets.push(music);
+      const a1 = createTrack(p, tools.ctx, { kind: "audio" });
+      addClip(p, tools, { trackId: a1.id, assetId: music.id, start: 0, sourceIn: 2 * S, duration: 3 * S, volume: dbToGain(decision.gainDb) });
+    });
+    const wav = path.join(work, "levels.wav");
+    const preset = getPreset("audio_wav")!;
+    const out = await renderProject(ffmpeg, { project: built.project, output: wav, settings: { ...preset.settings, loudness: undefined } as typeof preset.settings });
+    expect(out.validation.ok, JSON.stringify(out.validation.checks)).toBe(true);
+    const after = await measureRangeLoudness(ffmpeg, wav, { start: 0, duration: 3 * S });
+    expect(Math.abs(after.integratedLufs! - decision.resultLufs)).toBeLessThan(0.7);
   });
 });

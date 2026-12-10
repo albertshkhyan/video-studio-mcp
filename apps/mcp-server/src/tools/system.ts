@@ -30,7 +30,6 @@ const PLANNED = [
   { feature: "Continuous speed curves (time remapping) and keyframed masks", engine: "FFmpeg", status: "planned" },
   { feature: "Object tracking that copes with scale change, rotation and occlusion", engine: "optional OpenCV adapter", status: "planned" },
   { feature: "OpenColorIO colour management (ACES, camera log transforms)", engine: "OCIO (evaluated; no FFmpeg filter in common builds; see docs/color-management.md)", status: "planned" },
-  { feature: "Mixing to a target loudness per track, audio-only normalisation tool", engine: "FFmpeg loudnorm", status: "planned" },
   { feature: "OpenTimelineIO nested stacks, image-sequence references and other editors' effects on import", engine: "OTIO", status: "planned" }
 ];
 
@@ -132,6 +131,8 @@ export const systemTools: ToolModule = (server, studio) => {
             quality: { tool: "run_quality_check", checks: "timeline (gaps, short clips, upscaling, framing, frame rate, speed, gain, transitions, A/V sync, subtitles) and rendered file (export validation, stream lengths, black, frozen and blurry frames, audio)", visual_review: "contact sheet for the agent; the server does not judge the frames" },
             reports: [
               { tool: "audio_quality_report", measures: "clipping, true peak, loudness, noise floor, DC offset, channel balance, silence, level consistency", provenance: "measured; issue thresholds heuristic" },
+              { tool: "normalize_audio", measures: "EBU R128 integrated loudness and true peak per clip; sets clip or track gain to a target", provenance: "measured; the level after the change is a prediction" },
+              { tool: "mix_audio", measures: "per-track loudness from clip measurements; sets track levels, mute and solo", provenance: "measured; track loudness is an estimate (energy average of clips)" },
               { tool: "analyze_colors", measures: "exposure, contrast, black/white points, saturation, colour cast", provenance: "measured; issue rules heuristic" }
             ],
             edit_plan_strategies: [
