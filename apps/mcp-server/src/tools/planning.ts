@@ -17,7 +17,7 @@ import {
   suggestBroll
 } from "@video-studio/edit-planner";
 import type { AnalysisResult, EditPlan, VideoProject } from "@video-studio/project-schema";
-import { addMarker, edit, projectDuration } from "@video-studio/timeline";
+import { addMarker, edit, frameTicks, projectDuration, sourceRangeToTimeline } from "@video-studio/timeline";
 import type { Studio } from "../studio.js";
 import { WaitSeconds, jobView, respond, sec, waitForJob } from "../util.js";
 import { planView, projectHeader } from "../views.js";
@@ -317,6 +317,135 @@ export const planningTools: ToolModule = (server, studio: Studio) => {
       ...(ran.length ? { analyses_run: ran } : {})
     });
   }
+
+  server.registerTool(
+    "suggest_cuts",
+    {
+      title: "Suggest cuts",
+      description: `Look over the timeline and list places worth cutting, with reasons, confidence and where the evidence comes from, without making a plan or changing anything. A quick survey before create_edit_plan.
+Kinds: "pauses" (long silences, measured; silence detection runs for media that has none when analyze_missing is true), "fillers" (um, uh… from transcripts), "repeated_takes" (a sentence said again, the earlier take marked; transcripts), "bad_frames" (black, frozen or blurry stretches from existing analyses, measured; black can be an intended fade).
+Kinds without the data they need are listed under unavailable with what to run. Each suggestion names the create_edit_plan strategy that would make it an inspectable, revertible plan.`,
+      inputSchema: z.strictObject({
+        project_id: ProjectId,
+        reference_track_id: z.string().max(64).optional().describe("Track to look at (default: the first unlocked track with audible clips)"),
+        kinds: z.array(z.enum(["pauses", "fillers", "repeated_takes", "bad_frames"])).min(1).max(4).default(["pauses", "fillers", "repeated_takes", "bad_frames"]),
+        min_pause_seconds: z.number().min(0.2).max(60).default(0.8),
+        analyze_missing: z.boolean().default(true).describe("Run silence detection for media without it (stored as an analysis; the timeline is not changed)"),
+        max_results: z.number().int().min(1).max(300).default(100)
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+    },
+    async (args, ctx) =>
+      respond(async () => {
+        const kinds = new Set(args.kinds);
+        const ran = kinds.has("pauses") && args.analyze_missing ? await ensureAnalyses(args.project_id, args.reference_track_id, ["silence"], -35, ctx.mcpReq.signal) : [];
+        const project = await store.load(args.project_id);
+        const ref = pickReferenceTrack(project, args.reference_track_id);
+        const refArg = { referenceTrackId: ref.id };
+        const transcripts = await optionalTranscripts(args.project_id);
+        const analyses = await store.listAnalyses(args.project_id);
+        type Suggestion = { start: number; end: number; kind: string; reason: string; confidence: number; provenance: string; strategy?: string; text?: string };
+        const found: Suggestion[] = [];
+        const unavailable: Array<{ kind: string; reason: string; next_step: string }> = [];
+        const warnings: string[] = [];
+        const fromPlan = (kind: string, strategy: string, plan: EditPlan) => {
+          warnings.push(...plan.warnings.map((w) => `${kind}: ${w}`));
+          for (const op of plan.operations) {
+            if (op.kind !== "remove_range") continue;
+            const text = op.evidence.map((e) => e.text).filter(Boolean).join(" ").slice(0, 160);
+            found.push({ start: op.start, end: op.end, kind, reason: op.reason, confidence: op.confidence, provenance: op.provenance, strategy, ...(text ? { text } : {}) });
+          }
+        };
+        const attempt = (kind: string, next: string, work: () => void) => {
+          try {
+            work();
+          } catch (error) {
+            unavailable.push({ kind, reason: error instanceof Error ? error.message : String(error), next_step: next });
+          }
+        };
+        if (kinds.has("pauses")) {
+          attempt("pauses", "Run detect_silence on the media of the track.", () =>
+            fromPlan("pauses", "remove_silence", planRemoveSilence(project, analyses.filter((a) => a.kind === "silence"), { ...refArg, minRemoveSeconds: args.min_pause_seconds, paddingSeconds: 0.15 }))
+          );
+        }
+        const needTranscripts = (kind: string, work: () => void) => {
+          if (transcripts.length === 0) unavailable.push({ kind, reason: "no transcripts", next_step: "Run transcribe_audio (with keep_fillers true for fillers)." });
+          else attempt(kind, "Check the transcripts with get_transcript.", work);
+        };
+        if (kinds.has("fillers")) needTranscripts("fillers", () => fromPlan("fillers", "remove_words", planRemoveWords(project, transcripts, { ...refArg, maxTrailingSeconds: 0.25, minConfidence: 0.3 })));
+        if (kinds.has("repeated_takes")) {
+          needTranscripts("repeated_takes", () =>
+            fromPlan("repeated_takes", "remove_repeated_takes", planRemoveRepeatedTakes(project, transcripts, { ...refArg, similarity: 0.7, minWords: 3, lookahead: 3, maxGapSeconds: 15 }))
+          );
+        }
+        if (kinds.has("bad_frames")) {
+          const onTrack = new Set(ref.clips.filter((c) => c.enabled).map((c) => c.assetId));
+          const frameKinds = { black_frames: "black frames", frozen_frames: "frozen picture", blurry_frames: "blurry frames" } as const;
+          const relevant = analyses.filter((a): a is AnalysisResult & { kind: keyof typeof frameKinds } => a.kind in frameKinds && onTrack.has(a.assetId));
+          if (relevant.length === 0) {
+            unavailable.push({ kind: "bad_frames", reason: "no black, frozen or blurry frame analyses for the media on the track", next_step: "Run analyze_video with black_frames, frozen_frames and blurry_frames, or run_quality_check." });
+          }
+          for (const a of relevant) {
+            for (const s of a.segments) {
+              for (const r of sourceRangeToTimeline(project, a.assetId, s.start, s.end, { trackIds: [ref.id] })) {
+                if (r.end - r.start < frameTicks(project)) continue;
+                found.push({
+                  start: r.start,
+                  end: r.end,
+                  kind: "bad_frames",
+                  reason: `${frameKinds[a.kind]} (${a.kind === "black_frames" ? "may be an intended fade or title gap" : "check before cutting"})`,
+                  confidence: s.confidence,
+                  provenance: a.provenance
+                });
+              }
+            }
+          }
+        }
+        found.sort((a, b) => a.start - b.start || a.end - b.end);
+        // Union of all ranges: what cutting everything would remove at most.
+        let union = 0;
+        let reach = -1;
+        for (const f of found) {
+          const from = Math.max(f.start, reach);
+          if (f.end > from) union += f.end - from;
+          reach = Math.max(reach, f.end);
+        }
+        const byKind = Object.fromEntries(
+          [...new Set(found.map((f) => f.kind))].map((k) => {
+            const list = found.filter((f) => f.kind === k);
+            return [k, { count: list.length, seconds: sec(list.reduce((n, f) => n + f.end - f.start, 0)), strategy: list[0]!.strategy ?? "none (cut by hand with ripple_delete, or check the frames first)" }];
+          })
+        );
+        const shown = found.length > args.max_results ? [...found].sort((a, b) => b.confidence - a.confidence).slice(0, args.max_results).sort((a, b) => a.start - b.start) : found;
+        return {
+          data: {
+            ...projectHeader(project),
+            reference_track_id: ref.id,
+            timeline_seconds: sec(projectDuration(project)),
+            totals: { suggestions: found.length, at_most_removed_seconds: sec(union), by_kind: byKind },
+            suggestions: shown.map((f) => ({
+              start: sec(f.start),
+              end: sec(f.end),
+              seconds: sec(f.end - f.start),
+              kind: f.kind,
+              reason: f.reason,
+              confidence: Math.round(f.confidence * 100) / 100,
+              provenance: f.provenance,
+              ...(f.text ? { words: f.text } : {}),
+              ...(f.strategy ? { plan_with: f.strategy } : {})
+            })),
+            ...(shown.length < found.length ? { suggestions_note: `Showing the ${shown.length} most confident of ${found.length}.` } : {}),
+            ...(unavailable.length ? { unavailable } : {}),
+            ...(ran.length ? { analyses_run: ran } : {}),
+            ...(warnings.length ? { warnings: [...new Set(warnings)].slice(0, 20) } : {}),
+            note: "Suggestions only: nothing was changed and no plan was stored. Times are timeline seconds now; they move after any edit.",
+            next_step: found.length
+              ? "Make a plan for the kinds you want with create_edit_plan (strategy as in plan_with), review it, then apply_edit_plan."
+              : "Nothing to suggest with what is known; see unavailable for analyses that would help."
+          }
+        };
+      })
+  );
 
   server.registerTool(
     "create_edit_plan",

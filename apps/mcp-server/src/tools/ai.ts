@@ -8,13 +8,18 @@ import {
   DESCRIBE_PROMPT,
   DESCRIBE_SCHEMA,
   DESCRIBE_SYSTEM,
+  SUMMARY_SCHEMA,
+  SUMMARY_SYSTEM,
   TRANSLATE_SCHEMA,
   TRANSLATE_SYSTEM,
   type TextSample,
+  buildOutline,
   mergeTextSamples,
+  readSummary,
   readTranslation,
   sanitizeDescription,
   searchContent,
+  summaryPrompt,
   translationBatches,
   translationPrompt
 } from "@video-studio/ai-analysis";
@@ -373,6 +378,106 @@ export const aiTools: ToolModule = (server, studio: Studio) => {
             };
           },
           { projectId: project.id, params: { track_id: track.id, target: args.target_language, model: model.name } }
+        );
+        return { data: jobView(await waitForJob(jobs, job.id, args.wait_seconds, ctx.mcpReq.signal)) };
+      })
+  );
+
+  server.registerTool(
+    "generate_video_summary",
+    {
+      title: "Generate video summary",
+      description: `Summarise one video from what has been measured and recognised in it: chapters (split at scene cuts and long pauses), what is said in each (transcript), speakers, shots, on-screen text, scene descriptions, keywords, silence share and problem stretches. Every field comes from stored analyses; nothing is guessed. analyze_missing runs scene and silence detection when they are missing (both measured); transcripts, OCR, descriptions and speakers are used when present, and missing lists the tools that would add them.
+narrative: true also asks a local text model (Ollama, off by default) for a short prose summary, topics and chapter titles written from the outline only; that part is an AI interpretation and is labelled with the model and its licence. Source-media seconds throughout. Runs as a job.`,
+      inputSchema: z.strictObject({
+        project_id: ProjectId,
+        asset_id: z.string().min(1).max(64),
+        chapter_min_seconds: z.number().min(1).max(600).default(20),
+        max_chapters: z.number().int().min(1).max(50).default(12),
+        analyze_missing: z.boolean().default(true).describe("Run scene and silence detection when missing"),
+        narrative: z.boolean().default(false).describe("Prose summary from a local text model (needs engines.ollama)"),
+        max_sentences: z.number().int().min(1).max(10).default(4),
+        wait_seconds: WaitSeconds
+      }),
+      annotations: EDIT
+    },
+    async (args, ctx) =>
+      respond(async () => {
+        const model = args.narrative ? requireOllama(engines.ollama, "text") : undefined;
+        const project = await store.load(args.project_id);
+        const asset = requireOnline(requireAsset(project, args.asset_id));
+        const job = jobs.submit(
+          "analysis",
+          `Summarise ${asset.name}`,
+          async (jctx) => {
+            let have = await store.listAnalyses(project.id, { assetId: asset.id });
+            const ran: string[] = [];
+            if (args.analyze_missing) {
+              const wanted: Array<"scenes" | "silence"> = [];
+              if (asset.media.hasVideo && !asset.media.isStillImage && !have.some((a) => a.kind === "scenes")) wanted.push("scenes");
+              if (asset.media.hasAudio && !have.some((a) => a.kind === "silence")) wanted.push("silence");
+              for (const [i, kind] of wanted.entries()) {
+                jctx.progress((0.6 * i) / wanted.length, `Detecting ${kind}`);
+                ran.push((await runAnalysis(studio, project.id, asset.id, kind, {}, { signal: jctx.signal })).id);
+              }
+              if (ran.length) have = await store.listAnalyses(project.id, { assetId: asset.id });
+            }
+            const latest = (kind: AnalysisResult["kind"]) => have.find((a) => a.kind === kind);
+            const spans = (a: AnalysisResult | undefined) => a?.segments.map((s) => ({ start: sec(s.start), end: sec(s.end), text: s.text ?? s.label ?? "" })) ?? [];
+            const transcript = (await store.listTranscripts(project.id, { assetId: asset.id, latestPerAsset: true }))[0];
+            const scenes = latest("scenes");
+            const silence = latest("silence");
+            const problems = (["black_frames", "frozen_frames", "blurry_frames"] as const).flatMap((k) => spans(latest(k)).map((s) => ({ ...s, kind: k })));
+            const outline = buildOutline(
+              {
+                durationSeconds: sec(asset.media.durationTicks),
+                ...(scenes ? { cuts: scenes.segments.map((s) => sec(s.start)) } : {}),
+                ...(silence ? { pauses: spans(silence) } : {}),
+                ...(transcript ? { segments: transcript.segments.map((s) => ({ start: sec(s.start), end: sec(s.end), text: s.text, ...(s.speaker ? { speaker: s.speaker } : {}) })) } : {}),
+                onScreenText: spans(latest("on_screen_text")).filter((s) => s.text),
+                descriptions: spans(latest("scene_descriptions")).filter((s) => s.text),
+                problems
+              },
+              { chapterMinSeconds: args.chapter_min_seconds, maxChapters: args.max_chapters }
+            );
+            const missing: string[] = [];
+            if (!transcript && asset.media.hasAudio) missing.push("transcribe_audio: what is said in each chapter, keywords, speech share");
+            if (transcript && !transcript.speakerAnalysisId && !latest("speakers")) missing.push("detect_speakers: who speaks");
+            if (!latest("on_screen_text") && asset.media.hasVideo) missing.push("detect_text: on-screen text");
+            if (!latest("scene_descriptions") && asset.media.hasVideo) missing.push("describe_scenes: what each shot shows (local vision model)");
+            if (!scenes && asset.media.hasVideo && !asset.media.isStillImage) missing.push("detect_scenes: shots and chapter boundaries");
+            let narrative: Record<string, unknown> | undefined;
+            if (model) {
+              jctx.progress(0.8, "Writing the summary");
+              const raw = await chatJson(engines.ollama, { model: model.name, system: SUMMARY_SYSTEM, prompt: summaryPrompt(outline, args.max_sentences), schema: SUMMARY_SCHEMA, signal: jctx.signal, maxTokens: 1500 });
+              const read = readSummary(raw, outline.chapters.length);
+              if (!read) throw new StudioError("process_failed", "The text model's answer was not a usable summary.", "Try another text model, or use the outline without narrative.");
+              narrative = {
+                summary: read.summary,
+                topics: read.topics,
+                chapter_titles: read.chapterTitles,
+                model: { name: model.name, license: model.license },
+                provenance: "ai_interpretation",
+                note: "Written by a language model from the outline below, not from watching the video. Check it against the outline before publishing."
+              };
+            }
+            return {
+              project_id: project.id,
+              asset_id: asset.id,
+              name: asset.name,
+              times_are: "source-media seconds",
+              outline,
+              provenance: {
+                shots_silence_problems: "measured",
+                speech_speakers_keywords: transcript ? "from the transcript (AI interpretation)" : "none (no transcript)",
+                on_screen_text_descriptions: "AI interpretation where present"
+              },
+              ...(narrative ? { narrative } : {}),
+              ...(missing.length ? { missing } : {}),
+              ...(ran.length ? { analyses_run: ran } : {})
+            };
+          },
+          { projectId: project.id, params: { asset_id: asset.id, narrative: args.narrative } }
         );
         return { data: jobView(await waitForJob(jobs, job.id, args.wait_seconds, ctx.mcpReq.signal)) };
       })

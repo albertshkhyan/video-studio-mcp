@@ -7,7 +7,9 @@ import {
   EXPORT_PRESETS,
   type ExportSettings,
   type RenderResult,
+  buildAsset,
   checkSettings,
+  contactSheet,
   getPreset,
   renderFrame,
   renderProject,
@@ -235,6 +237,74 @@ Returns when done or after wait_seconds; then poll get_render_status.`,
         const job = submitRender(studio, project, { output, settings, range: { start: ticks(start), end: ticks(end) }, previewHeight: height, proxies, label: `Preview ${start}-${end}s of ${project.name}` });
         const record = await waitForJob(jobs, job.id, wait_seconds, ctx.mcpReq.signal);
         return { data: { ...jobView(record), output, proxies_used: proxies.size, ...(skipped.length ? { proxy_notes: skipped } : {}) } };
+      })
+  );
+
+  server.registerTool(
+    "preview_project",
+    {
+      title: "Preview project",
+      description: `Fast reduced-resolution preview of the whole timeline (MP4, default 360p, proxies where they exist) plus a storyboard: a contact sheet of frames taken evenly from the preview, so the agent can look at the whole edit at a glance. Runs as a job.
+The storyboard is for looking at the edit, not a quality judgement; inspect the frames before saying anything about how it looks. Use render_segment for one range and render_video for the final export.`,
+      inputSchema: z.strictObject({
+        project_id: ProjectId,
+        height: z.number().int().min(144).max(1080).default(360).describe("Preview height in pixels"),
+        storyboard: z.boolean().default(true).describe("Also make a contact sheet of the preview"),
+        storyboard_frames: z.number().int().min(4).max(36).default(12),
+        include_image: z.boolean().default(true).describe("Return the storyboard image inline when the job finishes within wait_seconds"),
+        use_proxies: UseProxies,
+        wait_seconds: WaitSeconds
+      }),
+      annotations: EDIT
+    },
+    async (args, ctx) =>
+      respond(async () => {
+        const project = await preflightAssets(studio, args.project_id);
+        const duration = projectDuration(project);
+        if (duration === 0) throw new StudioError("invalid_input", "The timeline is empty.", "Add clips with add_clip first.");
+        if (sec(duration) > 4 * 3600) throw new StudioError("invalid_input", "Previews are limited to 4 hours.", "Preview ranges with render_segment.");
+        const output = await outputPath(studio, project, { kind: "renders", baseName: `${project.name}-preview-r${project.revision}`, extension: "mp4" });
+        const sheetPath = args.storyboard ? await outputPath(studio, project, { kind: "frames", baseName: `${project.name}-storyboard-r${project.revision}`, extension: "jpg" }) : undefined;
+        const settings = config.hardwareAcceleration === "off" ? { ...PREVIEW_SETTINGS, hardware: "off" as const } : PREVIEW_SETTINGS;
+        const { proxies, skipped } = args.use_proxies ? await usableProxies(project, args.height) : { proxies: new Map(), skipped: [] };
+        const hasPicture = project.tracks.some((t) => t.kind === "video" && t.clips.length > 0);
+        const job = jobs.submit(
+          "render",
+          `Preview of ${project.name}`,
+          async (jctx) => {
+            const result = await renderProject(ffmpeg, {
+              project,
+              output,
+              settings,
+              previewHeight: args.height,
+              ...(proxies.size ? { proxies } : {}),
+              signal: jctx.signal,
+              onProgress: (f, m) => jctx.progress(f * (sheetPath ? 0.85 : 1), m)
+            });
+            let storyboard: Record<string, unknown> | undefined;
+            if (sheetPath && hasPicture && result.validation.ok) {
+              jctx.progress(0.9, "Storyboard");
+              const asset = await buildAsset(ffmpeg, output, { id: "asset_preview01", now: new Date().toISOString(), maxBytes: Number.MAX_SAFE_INTEGER });
+              const columns = args.storyboard_frames <= 8 ? 4 : 6;
+              const rows = Math.ceil(args.storyboard_frames / columns);
+              const sheet = await contactSheet(ffmpeg, asset, sheetPath, { columns, rows, tileHeight: Math.min(180, args.height) }, jctx.signal);
+              storyboard = { path: sheet.output, frames_at: sheet.times.map((t) => Math.round(t * 100) / 100), layout: `${columns} x ${rows}, left to right, top to bottom` };
+            }
+            return {
+              ...renderSummary(result),
+              revision: project.revision,
+              ...(storyboard ? { storyboard } : {}),
+              ...(!hasPicture ? { storyboard_note: "The timeline has no video clips; no storyboard was made." } : {})
+            };
+          },
+          { projectId: project.id, params: { revision: project.revision, output } }
+        );
+        const record = await waitForJob(jobs, job.id, args.wait_seconds, ctx.mcpReq.signal);
+        const sheet = (record.result as { storyboard?: { path: string } } | undefined)?.storyboard?.path;
+        return {
+          data: { ...jobView(record), proxies_used: proxies.size, ...(skipped.length ? { proxy_notes: skipped } : {}) },
+          ...(args.include_image && sheet ? { images: [{ path: sheet }] } : {})
+        };
       })
   );
 

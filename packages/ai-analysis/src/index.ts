@@ -362,3 +362,4 @@ export function speakerSummary(turns: readonly SpeakerTurn[]): Array<{ speaker: 
     .map(({ confidenceSum, ...s }) => ({ ...s, confidence: confidenceSum / s.turns }))
     .sort((a, b) => b.total - a.total || a.first - b.first);
 }
+export * from "./summary.js";

@@ -331,6 +331,67 @@ try {
     console.error("   (scene descriptions and translation skipped: no local Ollama with qwen3.5 / qwen3)");
   }
 
+  // --- Survey, summary, preview, renderers and project packages
+  const revBefore = (await call("get_project_status", { project_id: P })).data.revision;
+  const sugg = (await call("suggest_cuts", { project_id: P })).data;
+  assert.ok(sugg.suggestions.some((x) => x.kind === "pauses" && x.plan_with === "remove_silence"), JSON.stringify(sugg).slice(0, 1500));
+  assert.ok(sugg.suggestions.some((x) => x.kind === "bad_frames"), JSON.stringify(sugg.totals));
+  assert.ok(sugg.unavailable.some((u) => u.kind === "fillers"), JSON.stringify(sugg.unavailable));
+  assert.equal((await call("get_project_status", { project_id: P })).data.revision, revBefore, "suggest_cuts must not edit");
+  const narrative = Boolean(visionModel && textModel);
+  const sum = await call("generate_video_summary", { project_id: P, asset_id: A.talk, chapter_min_seconds: 2, narrative, wait_seconds: 55 });
+  let sr = sum.data;
+  while (sr.status === "queued" || sr.status === "running") sr = (await call("get_render_status", { job_id: sr.job_id, wait_seconds: 50 })).data;
+  assert.equal(sr.status, "succeeded", JSON.stringify(sr).slice(0, 800));
+  const outline = sr.result.outline;
+  assert.ok(Math.abs(outline.duration_seconds - 8) < 0.1 && outline.shots && outline.silence_share > 0.2, JSON.stringify(outline));
+  assert.ok(outline.chapters.length >= 2, JSON.stringify(outline.chapters));
+  assert.ok(sr.result.missing.some((m) => m.startsWith("transcribe_audio")), JSON.stringify(sr.result.missing));
+  if (narrative) {
+    assert.equal(sr.result.narrative.provenance, "ai_interpretation");
+    console.error(`   summary (${textModel}): ${sr.result.narrative.summary.slice(0, 200)}`);
+  }
+  const prev = await call("preview_project", { project_id: P, height: 240, storyboard_frames: 8, wait_seconds: 55 });
+  assert.equal(prev.data.status, "succeeded", prev.text.slice(0, 800));
+  assert.equal(prev.data.result.validation.ok, true, JSON.stringify(prev.data.result.validation));
+  assert.ok(existsSync(prev.data.result.storyboard.path) && prev.data.result.storyboard.frames_at.length === 8, JSON.stringify(prev.data.result.storyboard));
+  assert.ok(prev.content.some((c) => c.type === "image"), "storyboard returned inline");
+  const rend = (await call("list_renderers")).data;
+  assert.equal(rend.renderers[0].id, "ffmpeg");
+  assert.equal(rend.renderers[0].video_codecs.h264.available, true);
+  assert.equal(rend.renderers[1].status, "not used");
+
+  const pkg = path.join(work, "package-all");
+  const ex = await job("export_project", { project_id: P, media: "all", output_folder: pkg });
+  assert.equal(ex.result.media.referenced, 0, JSON.stringify(ex.result.media));
+  assert.ok(existsSync(path.join(pkg, "video-studio-package.json")) && existsSync(path.join(pkg, "timeline.otio")));
+  await call("export_project", { project_id: P, output_folder: pkg }, { expectError: true, match: /already exists/ });
+  const im = await job("import_project", { package_folder: pkg, name: "Imported copy" });
+  assert.ok(im.result.media.every((m) => m.status === "online" && m.source === "package"), JSON.stringify(im.result.media));
+  assert.ok(im.result.analyses >= 2, `analyses ${im.result.analyses}`);
+  const shape = (tl) => tl.tracks.map((t) => [t.kind, (t.clips ?? t.cues ?? []).map((c) => [c.start, c.end, c.text ?? c.asset_id])]);
+  const tlA = (await call("get_timeline", { project_id: P })).data;
+  const tlB = (await call("get_timeline", { project_id: im.result.project_id })).data;
+  assert.deepEqual(shape(tlB), shape(tlA));
+  const fr = await call("render_frame", { project_id: im.result.project_id, at: 1, include_image: false });
+  assert.ok(existsSync(fr.data.path));
+  // Referenced media: found at its original path. A path outside the allowed folders becomes missing.
+  const ref = path.join(work, "package-ref");
+  await job("export_project", { project_id: P, media: "none", output_folder: ref });
+  const manifest = JSON.parse(readFileSync(path.join(ref, "video-studio-package.json"), "utf8"));
+  const proj = JSON.parse(readFileSync(path.join(ref, "project.json"), "utf8"));
+  proj.assets[0].path = "/etc/hosts";
+  writeFileSync(path.join(ref, "project.json"), JSON.stringify(proj));
+  const im2 = await job("import_project", { package_folder: ref });
+  const first = im2.result.media.find((m) => m.asset_id === proj.assets[0].id);
+  assert.equal(first.status, "missing");
+  assert.match(first.reason, /outside the allowed folders/);
+  assert.ok(im2.result.media.filter((m) => m !== first).every((m) => m.status === "online" && m.source === "original path"), JSON.stringify(im2.result.media));
+  manifest.project.file = "../project.json";
+  writeFileSync(path.join(ref, "video-studio-package.json"), JSON.stringify(manifest));
+  await call("import_project", { package_folder: ref }, { expectError: true, match: /plain relative path/ });
+  await call("import_project", { package_folder: "/etc" }, { expectError: true, match: /outside the allowed folders/ });
+
   console.error(`\nEditing smoke test passed (${step} tool calls). Work dir: ${work}`);
 } finally {
   await client.close();

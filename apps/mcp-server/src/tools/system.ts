@@ -3,10 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import * as z from "zod/v4";
 import { type StudioError, describeConfig, toStudioError } from "@video-studio/core";
-import { CONTAINER_RULES, EXPORT_PRESETS, type FfmpegCapabilities } from "@video-studio/media-engine";
+import { CONTAINER_RULES, EXPORT_PRESETS, type FfmpegCapabilities, codecSupport } from "@video-studio/media-engine";
 import { EFFECT_CATALOG, PROJECT_SCHEMA_VERSION } from "@video-studio/project-schema";
 import { CAPTION_PRESETS } from "@video-studio/subtitle-engine";
-import { engineStatus } from "../engines.js";
+import { engineStatus, findExecutable } from "../engines.js";
 import type { Studio } from "../studio.js";
 import { SERVER_NAME, SERVER_VERSION } from "../studio.js";
 import { respond } from "../util.js";
@@ -25,7 +25,7 @@ const CORE_FILTERS: Record<string, string[]> = {
 /** Features from the roadmap that are not implemented, stated plainly. */
 const PLANNED = [
   { feature: "Narration script import from files, re-synthesising narration to fit a scene", engine: "Piper + edit planner", status: "planned" },
-  { feature: "Face / object detection with boxes, embedding-based (semantic) search, video summaries", engine: "optional local models", status: "planned" },
+  { feature: "Face / object detection with boxes, embedding-based (semantic) search", engine: "optional local models", status: "planned" },
   { feature: "Quality checks of the result by a vision model (subjective review)", engine: "optional local models", status: "planned" },
   { feature: "Continuous speed curves (time remapping) and keyframed masks", engine: "FFmpeg", status: "planned" },
   { feature: "Object tracking that copes with scale change, rotation and occlusion", engine: "optional OpenCV adapter", status: "planned" },
@@ -109,6 +109,7 @@ export const systemTools: ToolModule = (server, studio) => {
             },
             interchange: {
               otio: { export: "export_timeline format otio", import: "import_timeline", schemas: "Timeline.1, Track.1, Clip.1, Gap.1, Transition.1, ExternalReference.1, LinearTimeWarp.1, Marker.2", lossless_round_trip: "via metadata.video_studio" },
+              project_packages: { tools: ["export_project", "import_project"], format: "video_studio.package v1", contents: "project.json, analyses, transcripts, timeline.otio, optionally media" },
               image_sequences: { tool: "import_image_sequence", formats: ["png", "jpg", "tif", "exr", "dpx", "webp", "bmp", "tga"], storage: "converted once to lossless FFV1 .mkv in the project folder; alpha kept" },
               transparent_media: "ProRes 4444 and VP9 WebM with alpha are read with their transparency (VP8/VP9 through libvpx)",
               proxies: { tool: "generate_proxy", used_by: ["render_frame", "render_segment"], never_used_by: "render_video and measurements" }
@@ -162,6 +163,62 @@ export const systemTools: ToolModule = (server, studio) => {
         }
         if (section === "all" || section === "planned") data.planned = PLANNED;
         return { data };
+      })
+  );
+
+  server.registerTool(
+    "list_renderers",
+    {
+      title: "List renderers",
+      description: "The rendering engines this server has and what each can write on this machine: FFmpeg (every export, segment, frame and preview), with its version, build licence, hardware encoders, the encoder each codec would use, containers and optional features (burned-in captions, loudness normalisation, transparency). Also says which renderers were evaluated but are not used.",
+      inputSchema: z.strictObject({}),
+      annotations: READ_ONLY
+    },
+    async () =>
+      respond(async () => {
+        const { caps: c, error } = await caps(studio);
+        const melt = findExecutable("melt");
+        const ffmpeg = c
+          ? (() => {
+              const support = codecSupport(c.encoders);
+              return {
+                id: "ffmpeg",
+                status: "available",
+                version: c.ffmpegVersion,
+                build_license: c.license.summary,
+                used_for: ["render_video", "render_segment", "render_frame", "preview_project", "render_before_after", "audio mixdowns"],
+                hardware_acceleration: studio.config.hardwareAcceleration,
+                hardware_encoders: c.hardwareEncoders,
+                video_codecs: support.video,
+                audio_codecs: support.audio,
+                containers: Object.fromEntries(Object.entries(CONTAINER_RULES).map(([k, r]) => [k, { video: r.video, audio: r.audio, transparency: r.alpha }])),
+                features: {
+                  burned_in_captions: c.filters.has("ass"),
+                  loudness_normalisation: c.filters.has("loudnorm"),
+                  transparency: support.video.prores.available || support.video.vp9.available || support.video.png.available,
+                  time_stretch_pitch_kept: c.filters.has("atempo")
+                },
+                notes: [
+                  "The timeline compiles to one FFmpeg filter graph per render; previews use the same graph at a reduced height, so a preview shows what the export will contain.",
+                  "Hardware encoders are used with hardware: auto and fall back to software; VideoToolbox has no constant-quality mode in FFmpeg, so a bitrate is derived from the quality setting."
+                ]
+              };
+            })()
+          : { id: "ffmpeg", status: "unavailable", error: error?.toJSON() };
+        return {
+          data: {
+            renderers: [
+              ffmpeg,
+              {
+                id: "mlt",
+                status: "not used",
+                installed: Boolean(melt),
+                note: "Evaluated as a second renderer. The FFmpeg filter-graph renderer covers every timeline feature, so MLT adds no capability yet; a second renderer would read the same project format."
+              }
+            ],
+            timeline_exchange: { tool: "export_timeline", formats: ["otio", "json", "srt", "vtt", "ass"], note: "Timelines and captions for other editors; not a renderer." }
+          }
+        };
       })
   );
 

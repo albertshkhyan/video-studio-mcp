@@ -187,3 +187,34 @@ export const CONTAINER_RULES: Record<Container, { video: VideoCodec[]; audio: Au
   /** A folder of numbered PNG files. */
   png: { video: ["png"], audio: ["none"], extension: "", alpha: ["png"] }
 };
+
+/** Encoders the renderer uses per codec: hardware (VideoToolbox) first when allowed, then software. */
+export const VIDEO_CODEC_ENCODERS: Record<VideoCodec, { software: string; hardware?: string }> = {
+  h264: { software: "libx264", hardware: "h264_videotoolbox" },
+  hevc: { software: "libx265", hardware: "hevc_videotoolbox" },
+  prores: { software: "prores_ks", hardware: "prores_videotoolbox" },
+  vp9: { software: "libvpx-vp9" },
+  av1: { software: "libsvtav1" },
+  gif: { software: "gif" },
+  png: { software: "png" }
+};
+
+export const AUDIO_CODEC_ENCODERS: Record<Exclude<AudioCodec, "none">, string> = { aac: "aac", opus: "libopus", mp3: "libmp3lame", pcm_s16le: "pcm_s16le" };
+
+/** Which codecs this FFmpeg build can write, and with which encoder. */
+export function codecSupport(encoders: ReadonlySet<string>): {
+  video: Record<VideoCodec, { available: boolean; software: string | null; hardware: string | null }>;
+  audio: Record<Exclude<AudioCodec, "none">, { available: boolean; encoder: string | null }>;
+} {
+  const video = Object.fromEntries(
+    Object.entries(VIDEO_CODEC_ENCODERS).map(([codec, e]) => {
+      const software = encoders.has(e.software) ? e.software : null;
+      const hardware = e.hardware && encoders.has(e.hardware) ? e.hardware : null;
+      return [codec, { available: Boolean(software || hardware), software, hardware }];
+    })
+  ) as Record<VideoCodec, { available: boolean; software: string | null; hardware: string | null }>;
+  const audio = Object.fromEntries(
+    Object.entries(AUDIO_CODEC_ENCODERS).map(([codec, name]) => [codec, { available: encoders.has(name), encoder: encoders.has(name) ? name : null }])
+  ) as Record<Exclude<AudioCodec, "none">, { available: boolean; encoder: string | null }>;
+  return { video, audio };
+}
