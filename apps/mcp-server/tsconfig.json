@@ -46,6 +46,9 @@
     },
     {
       "path": "../../packages/ai-analysis"
+    },
+    {
+      "path": "../../packages/exporters"
     }
   ]
 }

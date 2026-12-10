@@ -17,6 +17,9 @@
       "path": "packages/media-engine"
     },
     {
+      "path": "packages/exporters"
+    },
+    {
       "path": "packages/edit-planner"
     },
     {

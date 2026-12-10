@@ -46,6 +46,8 @@ export function assetView(a: Asset): Record<string, unknown> {
     duration_seconds: a.kind === "image" ? null : sec(a.media.durationTicks),
     size_bytes: a.sizeBytes,
     container: a.media.formatName,
+    ...(a.proxy ? { proxy: { path: a.proxy.path, width: a.proxy.width, height: a.proxy.height, note: "Previews only; exports read the original." } } : {}),
+    ...(a.derivedFrom ? { derived_from: { kind: a.derivedFrom.kind, pattern: a.derivedFrom.pattern, first_frame: a.derivedFrom.firstFrame, frames: a.derivedFrom.frames, frame_rate: rateText(a.derivedFrom.frameRate), codec: a.derivedFrom.codec } } : {}),
     ...(video
       ? {
           video: {

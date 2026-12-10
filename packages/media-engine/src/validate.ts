@@ -11,6 +11,8 @@ export interface ExportExpectations {
   videoCodec?: string;
   audio?: { sampleRate: number; channels: number } | false;
   container?: string;
+  /** The video must carry an alpha channel. */
+  alpha?: boolean;
 }
 
 export interface ValidationCheck {
@@ -41,7 +43,9 @@ const CODEC_NAMES: Record<string, string[]> = {
   hevc: ["hevc"],
   prores: ["prores"],
   vp9: ["vp9"],
-  av1: ["av1"]
+  av1: ["av1"],
+  gif: ["gif"],
+  png: ["png"]
 };
 
 /** Probe an exported file and compare it with what the render asked for. */
@@ -88,7 +92,14 @@ export async function validateExport(ffmpeg: Ffmpeg, file: string, expect: Expor
         checks.push({ name: "frame_rate", status: Math.abs(want - got) < 0.01 ? "pass" : "fail", expected: want.toFixed(3), actual: got.toFixed(3) });
         checks.push({ name: "constant_frame_rate", status: video.variableFrameRate ? "warn" : "pass", ...(video.variableFrameRate ? { message: "avg and base frame rates differ" } : {}) });
       }
-      if (video.colorSpace || video.colorPrimaries) {
+      if (expect.alpha) {
+        const fmt = video.pixelFormat ?? "";
+        const ok = video.hasAlpha || /^(yuva|rgba|bgra|argb|abgr|gbrap|ya)/.test(fmt);
+        checks.push({ name: "alpha_channel", status: ok ? "pass" : "fail", actual: fmt || "unknown", ...(ok ? {} : { message: "The output has no alpha channel." }) });
+      }
+      if (expect.container === "gif" || expect.videoCodec === "png") {
+        // Palette and PNG outputs carry no colour tags.
+      } else if (video.colorSpace || video.colorPrimaries) {
         checks.push({ name: "color_tags", status: video.colorPrimaries === "bt709" || video.colorSpace === "bt709" ? "pass" : "warn", actual: `${video.colorSpace ?? "?"}/${video.colorPrimaries ?? "?"}/${video.colorTransfer ?? "?"}` });
       } else {
         checks.push({ name: "color_tags", status: "warn", message: "No color metadata tagged; players will guess." });

@@ -1,10 +1,10 @@
 import path from "node:path";
 import * as z from "zod/v4";
 import { StudioError, ensureDir } from "@video-studio/core";
-import { buildAsset, contactSheet, extractAudio, extractFrame, probeMedia, sampleTimes, waveform } from "@video-studio/media-engine";
-import { type Asset, LicenseInfoSchema } from "@video-studio/project-schema";
+import { buildAsset, contactSheet, encodeSequence, extractAudio, extractFrame, findSequence, makeProxy, probeMedia, sampleTimes, waveform } from "@video-studio/media-engine";
+import { type Asset, LicenseInfoSchema, parseRational } from "@video-studio/project-schema";
 import { randomId, requireAsset } from "@video-studio/timeline";
-import { type ImageRef, Seconds, respond, sec, ticks } from "../util.js";
+import { type ImageRef, Seconds, WaitSeconds, jobView, respond, sec, ticks, waitForJob } from "../util.js";
 import { assetView } from "../views.js";
 import { ProjectId } from "./project.js";
 import { EDIT, READ_ONLY, type ToolModule, outputPath, refreshAssetStatus, requireOnline } from "./shared.js";
@@ -21,7 +21,7 @@ const License = z
   .describe("Licence and attribution, recorded for get_license_report");
 
 export const mediaTools: ToolModule = (server, studio) => {
-  const { store, guard, ffmpeg, config } = studio;
+  const { store, guard, ffmpeg, config, jobs } = studio;
 
   server.registerTool(
     "import_media",
@@ -354,6 +354,150 @@ Next: add_clip with the returned asset_id.`,
           ctx.mcpReq.signal
         );
         return { data: { project_id: args.project_id, asset_id: asset.id, path: file, format: args.format, hint: "Import it with import_media to use it on the timeline." } };
+      })
+  );
+
+  server.registerTool(
+    "generate_proxy",
+    {
+      title: "Generate proxies",
+      description: `Make small H.264 stand-ins (default 540p, every frame kept, same length and audio) for video assets, in a background job. render_frame and render_segment then read the proxies for speed when they are tall enough; render_video and every measurement always read the originals. Relinking an asset drops its proxy. Returns when done or after wait_seconds; poll get_render_status.`,
+      inputSchema: z.strictObject({
+        project_id: ProjectId,
+        asset_ids: z.array(AssetId).min(1).max(50).optional().describe("Default: every online video asset taller than height"),
+        height: z.number().int().min(144).max(1080).default(540).describe("Proxy height in pixels"),
+        replace: z.boolean().default(false).describe("Remake proxies that already exist"),
+        wait_seconds: WaitSeconds
+      }),
+      annotations: EDIT
+    },
+    async (args, ctx) =>
+      respond(async () => {
+        const project = await store.load(args.project_id);
+        const chosen = args.asset_ids ? args.asset_ids.map((id) => requireOnline(requireAsset(project, id))) : project.assets.filter((a) => a.kind === "video" && a.status === "online");
+        const skipped: { asset_id: string; reason: string }[] = [];
+        const todo: Asset[] = [];
+        for (const a of chosen) {
+          const v = a.media.streams.find((st) => st.type === "video" && !st.isAttachedPicture);
+          const tall = v?.width && v.height ? Math.min(v.width, v.height) : 0;
+          if (a.kind !== "video" || !v) skipped.push({ asset_id: a.id, reason: `${a.kind} asset; only moving pictures get proxies` });
+          else if (v.hasAlpha) skipped.push({ asset_id: a.id, reason: "has transparency, which an H.264 proxy would lose" });
+          else if (tall <= args.height) skipped.push({ asset_id: a.id, reason: `already ${tall}p or smaller` });
+          else if (a.proxy && !args.replace) skipped.push({ asset_id: a.id, reason: `has a ${a.proxy.height}p proxy (pass replace: true to remake it)` });
+          else todo.push(a);
+        }
+        if (!todo.length) return { data: { project_id: args.project_id, made: [], skipped } };
+        const dir = await ensureDir(store.artifactDir(project.id, "proxies"));
+        const job = jobs.submit(
+          "media",
+          `Proxies for ${todo.length} asset(s) in ${project.name}`,
+          async (jctx) => {
+            const made: { asset_id: string; path: string; width: number; height: number }[] = [];
+            const failed: { asset_id: string; error: string }[] = [];
+            for (const [i, a] of todo.entries()) {
+              const file = path.join(dir, `${a.id}-${args.height}p-${randomId("p", 6).slice(2)}.mp4`);
+              try {
+                const size = await makeProxy(ffmpeg, a, file, args.height, {
+                  signal: jctx.signal,
+                  onProgress: (f) => jctx.progress((i + f) / todo.length, `Proxy ${i + 1}/${todo.length}: ${a.name}`)
+                });
+                made.push({ asset_id: a.id, path: file, ...size });
+              } catch (error) {
+                if (jctx.signal.aborted) throw error;
+                failed.push({ asset_id: a.id, error: error instanceof Error ? error.message : String(error) });
+              }
+            }
+            if (made.length) {
+              const createdAt = new Date().toISOString();
+              await store.mutate(project.id, `Proxies for ${made.length} asset(s)`, (draft) => {
+                for (const m of made) {
+                  const asset = draft.assets.find((x) => x.id === m.asset_id);
+                  // Only if the asset was not relinked while the job ran.
+                  const original = todo.find((x) => x.id === m.asset_id)!;
+                  if (asset && asset.fingerprint.value === original.fingerprint.value) asset.proxy = { path: m.path, width: m.width, height: m.height, createdAt };
+                }
+              });
+            }
+            return { made, ...(failed.length ? { failed } : {}) };
+          },
+          { projectId: project.id, params: { assets: todo.map((a) => a.id), height: args.height } }
+        );
+        const record = await waitForJob(jobs, job.id, args.wait_seconds, ctx.mcpReq.signal);
+        return { data: { ...jobView(record), ...(skipped.length ? { skipped } : {}) } };
+      })
+  );
+
+  server.registerTool(
+    "import_image_sequence",
+    {
+      title: "Import image sequence",
+      description: `Add a numbered image sequence (PNG, JPEG, TIFF, EXR, DPX, WebP, BMP, TGA, e.g. renders from Blender or a motion-graphics tool) as one video asset.
+
+Give the first frame; the following numbers in the same folder are counted until one is missing. The frames are converted once, losslessly, into an FFV1 .mkv in the project folder (transparency is kept), so it edits like any clip; the frames themselves are never changed. This runs as a background job; returns when done or after wait_seconds.`,
+      inputSchema: z.strictObject({
+        project_id: ProjectId,
+        first_frame: z.string().min(1).max(4096).describe("Absolute path of the first frame, e.g. /renders/shot_0001.png"),
+        frame_rate: z.union([z.number().positive().max(240), z.string().max(32)]).describe('Frames per second, e.g. 24, 25, 30 or "30000/1001"'),
+        name: z.string().min(1).max(200).optional().describe("Asset name; default is the pattern"),
+        license: License,
+        wait_seconds: WaitSeconds
+      }),
+      annotations: EDIT
+    },
+    async (args, ctx) =>
+      respond(async () => {
+        const project = await store.load(args.project_id);
+        const rate =
+          typeof args.frame_rate === "number"
+            ? Number.isInteger(args.frame_rate)
+              ? { num: args.frame_rate, den: 1 }
+              : { num: Math.round(args.frame_rate * 1000), den: 1000 }
+            : parseRational(args.frame_rate);
+        if (!rate || rate.num / rate.den > 240 || rate.num / rate.den < 1) throw new StudioError("invalid_input", `Frame rate "${args.frame_rate}" is not usable.`, 'Use a number from 1 to 240, or a ratio like "30000/1001".');
+        const first = await guard.readableFile(args.first_frame, "First frame");
+        const seq = await findSequence(first, (f) => guard.readableFile(f, "Frame"));
+        if (seq.totalBytes > config.limits.maxImportBytes) {
+          throw new StudioError("unsupported", `The frames add up to ${(seq.totalBytes / 1024 ** 3).toFixed(1)} GiB, above the configured import limit.`, "Raise limits.maxImportBytes in video-studio.config.json.");
+        }
+        const same = project.assets.find((a) => a.derivedFrom?.pattern === seq.pattern && a.derivedFrom.firstFrame === seq.firstFrame && a.derivedFrom.frames === seq.frames);
+        if (same) return { data: { project_id: args.project_id, already_present: assetView(same), note: "This sequence is already in the project; reusing it." } };
+        const probe = await probeMedia(ffmpeg, first, ctx.mcpReq.signal);
+        const still = probe.media.streams.find((st) => st.type === "video");
+        if (probe.kind !== "image" || !still?.width || !still.height) throw new StudioError("unsupported", `${path.basename(first)} is not a still image FFmpeg can read.`);
+
+        const dir = await ensureDir(store.artifactDir(project.id, "media"));
+        const output = path.join(dir, `${seq.prefix.replace(/[^A-Za-z0-9_-]+/g, "_").slice(0, 60) || "sequence"}-${randomId("s", 8).slice(2)}.mkv`);
+        const warnings: string[] = [];
+        if (seq.gapAfter !== undefined) warnings.push(`Frame ${seq.gapAfter + 1} is missing but later frames exist; only ${seq.firstFrame}-${seq.gapAfter} were imported. Import the rest from the frame after the gap.`);
+        const job = jobs.submit(
+          "media",
+          `Import sequence ${path.basename(seq.pattern)} (${seq.frames} frames)`,
+          async (jctx) => {
+            await encodeSequence(ffmpeg, seq, output, rate, { signal: jctx.signal, onProgress: (f) => jctx.progress(0.95 * f, "Converting frames") });
+            const asset = await buildAsset(
+              ffmpeg,
+              output,
+              {
+                id: randomId("asset"),
+                now: new Date().toISOString(),
+                name: args.name ?? path.basename(seq.pattern),
+                maxBytes: Number.MAX_SAFE_INTEGER,
+                ...(args.license ? { license: LicenseInfoSchema.parse({ spdx: args.license.spdx, attribution: args.license.attribution, sourceUrl: args.license.source_url, notes: args.license.notes }) } : {})
+              },
+              jctx.signal
+            );
+            asset.derivedFrom = { kind: "image_sequence", pattern: seq.pattern, firstFrame: seq.firstFrame, frames: seq.frames, frameRate: rate, codec: still.codec ?? "unknown" };
+            const got = asset.media.streams.find((st) => st.type === "video");
+            if (asset.kind !== "video" || !got) throw new StudioError("process_failed", "The converted sequence did not probe as video.");
+            await store.mutate(args.project_id, `Import sequence ${asset.name}`, (draft) => {
+              draft.assets.push(asset);
+            });
+            return { asset: assetView(asset), frames: seq.frames, first_frame: seq.firstFrame, ...(warnings.length ? { warnings } : {}) };
+          },
+          { projectId: project.id, params: { pattern: seq.pattern, frames: seq.frames } }
+        );
+        const record = await waitForJob(jobs, job.id, args.wait_seconds, ctx.mcpReq.signal);
+        return { data: { ...jobView(record), pattern: seq.pattern, frames: seq.frames, size: `${still.width}x${still.height}`, has_alpha: Boolean(still.hasAlpha) } };
       })
   );
 };

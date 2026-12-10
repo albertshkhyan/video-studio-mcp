@@ -31,7 +31,7 @@ const PLANNED = [
   { feature: "Object tracking that copes with scale change, rotation and occlusion", engine: "optional OpenCV adapter", status: "planned" },
   { feature: "OpenColorIO colour management (ACES, camera log transforms)", engine: "OCIO (evaluated; no FFmpeg filter in common builds; see docs/color-management.md)", status: "planned" },
   { feature: "Mixing to a target loudness per track, audio-only normalisation tool", engine: "FFmpeg loudnorm", status: "planned" },
-  { feature: "Proxies, GIF and image-sequence export, OpenTimelineIO", engine: "FFmpeg / OTIO", status: "planned" },
+  { feature: "OpenTimelineIO nested stacks, image-sequence references and other editors' effects on import", engine: "OTIO", status: "planned" },
   { feature: "Visual studio (React dashboard)", engine: "apps/studio", status: "planned" }
 ];
 
@@ -107,6 +107,12 @@ export const systemTools: ToolModule = (server, studio) => {
               presets: { tool: "animate_clip", motions: ["zoom_in", "zoom_out", "pan_left", "pan_right", "pan_up", "pan_down"] },
               speed_ramp: { tool: "speed_ramp", method: "constant-speed steps (2–24), not a continuous curve" },
               tracking: { tool: "track_motion", method: "normalised cross-correlation template matching; can drive another clip's position" }
+            },
+            interchange: {
+              otio: { export: "export_timeline format otio", import: "import_timeline", schemas: "Timeline.1, Track.1, Clip.1, Gap.1, Transition.1, ExternalReference.1, LinearTimeWarp.1, Marker.2", lossless_round_trip: "via metadata.video_studio" },
+              image_sequences: { tool: "import_image_sequence", formats: ["png", "jpg", "tif", "exr", "dpx", "webp", "bmp", "tga"], storage: "converted once to lossless FFV1 .mkv in the project folder; alpha kept" },
+              transparent_media: "ProRes 4444 and VP9 WebM with alpha are read with their transparency (VP8/VP9 through libvpx)",
+              proxies: { tool: "generate_proxy", used_by: ["render_frame", "render_segment"], never_used_by: "render_video and measurements" }
             },
             quality: { tool: "run_quality_check", checks: "timeline (gaps, short clips, upscaling, framing, frame rate, speed, gain, transitions, A/V sync, subtitles) and rendered file (export validation, stream lengths, black, frozen and blurry frames, audio)", visual_review: "contact sheet for the agent; the server does not judge the frames" },
             reports: [

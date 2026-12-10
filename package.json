@@ -25,7 +25,8 @@
     "start": "node apps/mcp-server/dist/index.js",
     "smoke:audio-color": "npm run build && node apps/mcp-server/scripts/audio-color-smoke.mjs",
     "smoke:editing": "npm run build && node apps/mcp-server/scripts/editing-smoke.mjs",
-    "smoke:motion": "npm run build && node apps/mcp-server/scripts/motion-smoke.mjs"
+    "smoke:motion": "npm run build && node apps/mcp-server/scripts/motion-smoke.mjs",
+    "smoke:interchange": "npm run build && node apps/mcp-server/scripts/interchange-smoke.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

@@ -18,6 +18,8 @@ export interface InputOptions {
   duration?: string;
   /** Treat as a still image looped at `framerate`. */
   stillImage?: { framerate: string };
+  /** Force a decoder, e.g. libvpx-vp9, whose output keeps VP9 alpha. */
+  decoder?: string;
 }
 
 /**
@@ -48,6 +50,7 @@ export class Ffmpeg {
       args.push("-ss", options.seek);
     }
     if (options.duration) args.push("-t", options.duration);
+    if (options.decoder) args.push("-c:v", options.decoder);
     args.push("-i", `file:${path}`);
     return args;
   }
@@ -130,4 +133,16 @@ export class Ffmpeg {
       );
     }
   }
+}
+
+/**
+ * FFmpeg's built-in VP8/VP9 decoders drop the alpha that WebM stores beside
+ * the picture; libvpx keeps it. Returns the decoder an asset needs, if any.
+ */
+export function alphaDecoder(asset: { media: { streams: ReadonlyArray<{ type: string; codec?: string | undefined; hasAlpha?: boolean | undefined; isAttachedPicture?: boolean | undefined }> } }): string | undefined {
+  const v = asset.media.streams.find((s) => s.type === "video" && !s.isAttachedPicture);
+  if (!v?.hasAlpha) return undefined;
+  if (v.codec === "vp9") return "libvpx-vp9";
+  if (v.codec === "vp8") return "libvpx";
+  return undefined;
 }

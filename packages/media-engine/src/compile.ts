@@ -14,8 +14,8 @@ import {
   scaleTicks,
   ticksToFfmpegTime
 } from "@video-studio/project-schema";
-import { clipEnd, fittedSize, isAnimated, keyframeValueAt, nextAdjacent, projectDuration, propertyKeyframes, sourceDuration } from "@video-studio/timeline";
-import type { Ffmpeg } from "./ffmpeg.js";
+import { clipEnd, fittedSize, isAnimated, sourceFrameSize, keyframeValueAt, nextAdjacent, projectDuration, propertyKeyframes, sourceDuration } from "@video-studio/timeline";
+import { type Ffmpeg, alphaDecoder } from "./ffmpeg.js";
 
 /**
  * Compiles a VideoProject (or a time range of it) into one FFmpeg command.
@@ -50,6 +50,10 @@ export interface CompileOptions {
   loudness?: { integratedLufs: number; truePeakDb: number; lra: number };
   /** ASS files (times relative to the range start) drawn over the composited picture. */
   burnIn?: string[];
+  /** Start from a transparent canvas and keep the alpha channel to the output. */
+  transparent?: boolean;
+  /** Smaller stand-ins to decode instead of the originals (previews), by asset id. */
+  proxies?: ReadonlyMap<string, { path: string; width: number; height: number }>;
 }
 
 export interface CompiledGraph {
@@ -343,10 +347,11 @@ function sourceChannelFilter(effects: readonly EffectInstance[], asset: Asset): 
 }
 
 /** Crop, flips, quarter turns and the fit to an exact size (see fittedSize). */
-function baseFilters(clip: Clip, size: { width: number; height: number }): string[] {
+function baseFilters(clip: Clip, size: { width: number; height: number }, cropScale = 1): string[] {
   const tr = clip.transform;
   const out: string[] = [];
-  const { left, top, right, bottom } = tr.crop;
+  // Crop is in source pixels; a proxy is smaller, so the crop shrinks with it.
+  const [left, top, right, bottom] = [tr.crop.left, tr.crop.top, tr.crop.right, tr.crop.bottom].map((v) => Math.round(v * cropScale)) as [number, number, number, number];
   if (left || top || right || bottom) out.push(`crop=w=iw-${left + right}:h=ih-${top + bottom}:x=${left}:y=${top}`);
   if (tr.flipHorizontal) out.push("hflip");
   if (tr.flipVertical) out.push("vflip");
@@ -466,10 +471,13 @@ export function compileProject(project: VideoProject, options: CompileOptions, f
   contributions.forEach((c, i) => {
     c.inputIndex = i;
     const read = sourceDuration(c.clip) + scaleTicks(c.tailTicks, c.clip.speed);
+    const file = options.proxies?.get(c.asset.id)?.path ?? c.asset.path;
     if (c.asset.kind === "image") {
-      inputArgs.push(...ffmpeg.inputArgs(c.asset.path, { stillImage: { framerate: fps }, duration: t(read + framesToTicks(1, frameRate)) }));
+      inputArgs.push(...ffmpeg.inputArgs(file, { stillImage: { framerate: fps }, duration: t(read + framesToTicks(1, frameRate)) }));
     } else {
-      inputArgs.push(...ffmpeg.inputArgs(c.asset.path, { seek: t(c.clip.sourceIn), duration: t(read) }));
+      const proxy = options.proxies?.has(c.asset.id);
+      const decoder = proxy ? undefined : alphaDecoder(c.asset);
+      inputArgs.push(...ffmpeg.inputArgs(file, { seek: t(c.clip.sourceIn), duration: t(read), ...(decoder ? { decoder } : {}) }));
     }
   });
 
@@ -489,7 +497,8 @@ export function compileProject(project: VideoProject, options: CompileOptions, f
   }
 
   if (options.video) {
-    graph.push(`color=c=${hexColor(backgroundColor)}:s=${width}x${height}:r=${fps}:d=${t(canvasDuration)},format=yuv420p,setsar=1[base0]`);
+    const canvasColor = options.transparent ? "black@0" : hexColor(backgroundColor);
+    graph.push(`color=c=${canvasColor}:s=${width}x${height}:r=${fps}:d=${t(canvasDuration)},format=${options.transparent ? "yuva420p" : "yuv420p"},setsar=1[base0]`);
     let base = "base0";
     let layer = 0;
     const visual = contributions.filter((c) => c.track.kind === "video" && !c.track.hidden && c.asset.media.hasVideo && options.video);
@@ -533,7 +542,10 @@ export function compileProject(project: VideoProject, options: CompileOptions, f
       chain.push(`setpts=(PTS-STARTPTS)*${clip.speed.den}/${clip.speed.num}`);
       chain.push(`fps=${fps}`);
       chain.push(`trim=end=${visibleSeconds.toFixed(6)}`);
-      chain.push(...baseFilters(clip, size));
+      // The proxy is stored upright, so compare it with the displayed (rotated) source size.
+      const proxy = options.proxies?.get(c.asset.id);
+      const shown = sourceFrameSize(c.asset);
+      chain.push(...baseFilters(clip, size, proxy && shown ? proxy.width / shown.width : 1));
 
       // Shape masks multiply into the alpha channel.
       const masks = enabled("mask");
@@ -641,9 +653,9 @@ export function compileProject(project: VideoProject, options: CompileOptions, f
     const scale =
       outW === width && outH === height
         ? ""
-        : `,scale=${outW}:${outH}:force_original_aspect_ratio=decrease:flags=${options.outputSize ? "lanczos" : "bicubic"},pad=${outW}:${outH}:(ow-iw)/2:(oh-ih)/2:color=${hexColor(backgroundColor)}`;
+        : `,scale=${outW}:${outH}:force_original_aspect_ratio=decrease:flags=${options.outputSize ? "lanczos" : "bicubic"},pad=${outW}:${outH}:(ow-iw)/2:(oh-ih)/2:color=${options.transparent ? "black@0" : hexColor(backgroundColor)}`;
     const captions = (options.burnIn ?? []).map((f) => `,ass=filename=${filterPath(f)}`).join("");
-    graph.push(`[${base}]trim=start=${trimStart}:end=${trimEnd},setpts=PTS-STARTPTS${captions}${scale},format=yuv420p[vout]`);
+    graph.push(`[${base}]trim=start=${trimStart}:end=${trimEnd},setpts=PTS-STARTPTS${captions}${scale},format=${options.transparent ? "yuva420p" : "yuv420p"}[vout]`);
     videoLabel = "vout";
   }
 
@@ -694,7 +706,8 @@ export function compileProject(project: VideoProject, options: CompileOptions, f
       graph.push(`${mixLabels.map((l) => `[${l}]`).join("")}amix=inputs=${mixLabels.length}:normalize=0:dropout_transition=0:duration=longest,apad,atrim=end=${canvas}[amixed]`);
     }
     const master: string[] = [`atrim=start=${trimStart}:end=${trimEnd}`, "asetpts=PTS-STARTPTS"];
-    if (options.loudness) {
+    // Nothing audible: generated silence has no loudness, and loudnorm turns it into NaN.
+    if (options.loudness && mixLabels.length > 0) {
       const { integratedLufs, truePeakDb, lra } = options.loudness;
       master.push(`loudnorm=I=${integratedLufs}:TP=${truePeakDb}:LRA=${lra}`, `aresample=${sampleRate}`);
     }

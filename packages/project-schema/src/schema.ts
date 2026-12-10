@@ -91,7 +91,27 @@ export const AssetSchema = z.object({
   media: MediaInfoSchema,
   status: z.enum(["online", "missing", "changed"]).default("online"),
   importedAt: z.string(),
-  license: LicenseInfoSchema.optional()
+  license: LicenseInfoSchema.optional(),
+  /** A smaller copy used for previews only; exports always read the original. */
+  proxy: z
+    .object({
+      path: z.string().min(1).max(4096),
+      width: z.number().int().positive(),
+      height: z.number().int().positive(),
+      createdAt: z.string()
+    })
+    .optional(),
+  /** How the server made this asset when it is not a file the user imported directly. */
+  derivedFrom: z
+    .object({
+      kind: z.literal("image_sequence"),
+      pattern: z.string().max(4096),
+      firstFrame: z.number().int().min(0),
+      frames: z.number().int().positive(),
+      frameRate: RationalSchema,
+      codec: z.string().max(64)
+    })
+    .optional()
 });
 export type Asset = z.infer<typeof AssetSchema>;
 

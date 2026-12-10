@@ -83,7 +83,7 @@ export class ProjectStore {
     return path.join(this.rootDir, this.checkId(id));
   }
 
-  artifactDir(id: string, kind: "renders" | "frames" | "thumbnails" | "waveforms" | "audio" | "subtitles" | "exports"): string {
+  artifactDir(id: string, kind: "renders" | "frames" | "thumbnails" | "waveforms" | "audio" | "subtitles" | "exports" | "proxies" | "media"): string {
     return path.join(this.projectDir(id), kind);
   }
 

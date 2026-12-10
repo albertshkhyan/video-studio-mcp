@@ -44,6 +44,7 @@ npm run smoke:speech # transcription, filler cuts, captions (with burn-in), narr
 npm run smoke:audio-color # beats and cutting to music, audio QA, audio effects, colour correction, matching, scopes
 npm run smoke:editing # quality checks, plan strategies, reframing, optional OCR and local models
 npm run smoke:motion  # transitions, keyframes, masks, Ken Burns, speed ramps, tracking, following reframes (frames are measured)
+npm run smoke:interchange # GIF, PNG sequence and transparent exports, proxies, image sequences, OpenTimelineIO round trip
 ```
 
 `smoke:speech` needs whisper.cpp with a model and macOS `say` (to make a speech clip); it skips otherwise. Piper is replaced by a stub there, so it checks the narration contract, not voice quality.
@@ -101,7 +102,7 @@ Relative paths in the config file are resolved from the config file's folder, an
 | Area | Tools |
 |---|---|
 | Projects | `create_project` `list_projects` `open_project` `inspect_project` `get_project_status` `save_project` (snapshot) `restore_snapshot` `duplicate_project` `delete_project` `undo` `redo` |
-| Media | `import_media` `inspect_media` `list_assets` `relink_asset` `remove_asset` `generate_thumbnails` `extract_frames` `generate_contact_sheet` `generate_waveform` `extract_audio` |
+| Media | `import_media` `import_image_sequence` (numbered PNG/JPEG/TIFF/EXR/DPX frames, alpha kept) `inspect_media` `list_assets` `relink_asset` `remove_asset` `generate_proxy` `generate_thumbnails` `extract_frames` `generate_contact_sheet` `generate_waveform` `extract_audio` |
 | Timeline | `get_timeline` `create_track` `update_track` `remove_track` `add_clip` `update_clip` `remove_clip` `split_clip` `trim_clip` (trim, ripple, roll, slip, slide) `move_clip` `ripple_delete` `set_clip_speed` `add_keyframe` `add_transition` `apply_effect` `update_effect` `remove_effect` `add_marker` `remove_marker` `update_subtitles` |
 | Motion | `add_keyframe` (scale, position, opacity, volume; linear, hold and eased) `remove_keyframes` `animate_clip` (Ken Burns zooms and pans) `speed_ramp` `track_motion` (follow a region; another clip can move with it) |
 | Analysis | `analyze_video` `detect_silence` `detect_scenes` `detect_black_frames` `detect_frozen_frames` `detect_blurry_frames` `detect_beats` `track_motion` `analyze_audio` `get_analysis` |
@@ -111,7 +112,8 @@ Relative paths in the config file are resolved from the config file's folder, an
 | Colour | `analyze_colors` `apply_color_correction` (auto or manual) `match_color_grade` `apply_lut` `generate_color_scopes` `render_before_after` |
 | Automatic editing | `create_edit_plan` (remove_silence, remove_words, keep_segments, snap_to_beats, jump_cuts, remove_repeated_takes, highlights) `remove_silence` `remove_fillers` `synchronize_to_music` `generate_highlights` `generate_edit_alternatives` `suggest_broll` `reframe_video` (fixed or following crops) `preview_edit_plan` `apply_edit_plan` `reject_edit_plan` `list_edit_plans` |
 | Speech and captions | `transcribe_audio` `get_transcript` `search_transcript` `generate_subtitles` `apply_caption_style` `translate_subtitles` (local model) `remove_fillers` `list_voices` `generate_narration` `apply_audio_ducking` |
-| Rendering | `render_frame` `render_segment` `render_video` `get_render_status` `cancel_render` `validate_export` `export_timeline` (JSON, SRT, VTT, ASS) |
+| Rendering | `render_frame` `render_segment` (both use proxies when present) `render_video` `get_render_status` `cancel_render` `validate_export` |
+| Interchange | `export_timeline` (OpenTimelineIO, JSON, SRT, VTT, ASS) `import_timeline` (OpenTimelineIO from Resolve, Kdenlive, Premiere via adapters, or this studio) |
 | System | `list_capabilities` `check_dependencies` `get_system_resources` `get_license_report` `get_diagnostics` |
 
 The server also offers:
@@ -129,7 +131,9 @@ The server also offers:
 
 **Colour management:** see [docs/color-management.md](docs/color-management.md), including the OpenColorIO evaluation.
 
-**Export presets:** YouTube 1080p and 4K, Shorts, Reels, TikTok, LinkedIn, product demo, cinematic trailer, educational, portfolio, ProRes master, WebM VP9, WAV, MP3.
+**Export presets:** YouTube 1080p and 4K, Shorts, Reels, TikTok, LinkedIn, product demo, cinematic trailer, educational, portfolio, ProRes master, WebM VP9, WAV, MP3, GIF (palette-optimised loop), PNG sequence, and transparent video (ProRes 4444 or VP9 WebM with alpha: the parts of the canvas no clip covers stay clear, for overlays in other editors).
+
+**OpenTimelineIO:** exports write the long-standing OTIO schemas every adapter reads (checked by loading the files with OpenTimelineIO 0.18.1, which is not a dependency). Other editors see tracks, cuts, gaps, speed changes, dissolves and markers; transforms, effects, keyframes, subtitle tracks and exact transition types travel in `metadata.video_studio`, so a round trip through this studio is lossless. On import, anything without an equivalent (nested stacks, reverse or freeze speed, other editors' effects, missing or remote media) is listed in the warnings, never approximated.
 
 ### Example session
 
@@ -158,6 +162,7 @@ packages/subtitle-engine Subtitle formats (SRT, VTT, ASS), caption presets, word
 packages/media-engine    FFmpeg: probe, filter-graph compiler, render, burn-in, analysis, validation
 packages/edit-planner    Edit plans (silence, words, transcript segments, beats, jump cuts, retakes, highlights), B-roll suggestions, reframing maths
 packages/visual-qa       Quality checks of timelines and rendered files, reports
+packages/exporters       OpenTimelineIO export and import (pure functions, untrusted input checked)
 packages/ai-analysis     Engine-independent AI analysis: OCR merging, prompts and answer checks, content search
 integrations/whisper     whisper.cpp adapter (transcription)
 integrations/piper       Piper adapter (narration)
