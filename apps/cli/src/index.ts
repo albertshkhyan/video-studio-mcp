@@ -30,6 +30,7 @@ Usage:
   video-studio artifacts <project_id> <manifest.json>
   video-studio import-otio <file.otio> [--name n]
   video-studio export-otio <project_id> [--out file]
+  video-studio studio [--project id]              Open the visual editor; runs until Ctrl-C
 
 Options:
   --server <path>   Server entry point (default: the installed video-studio-mcp)
@@ -167,6 +168,7 @@ export async function main(argv: string[]): Promise<number> {
         end: { type: "string" },
         name: { type: "string" },
         deliver: { type: "string" },
+        project: { type: "string" },
         help: { type: "boolean", short: "h", default: false },
         version: { type: "boolean", short: "v", default: false }
       }
@@ -186,7 +188,7 @@ export async function main(argv: string[]): Promise<number> {
     return values.help ? 0 : 2;
   }
 
-  const COMMANDS = ["tools", "describe", "call", "projects", "render", "deliver", "demo", "artifacts", "import-otio", "export-otio"];
+  const COMMANDS = ["tools", "describe", "call", "projects", "render", "deliver", "demo", "artifacts", "import-otio", "export-otio", "studio"];
   if (!COMMANDS.includes(command)) {
     process.stderr.write(`Unknown command "${command}".\n\n${USAGE}\n`);
     return 2;
@@ -201,7 +203,9 @@ export async function main(argv: string[]): Promise<number> {
     return 0;
   };
   let interrupted = false;
+  let stopWaiting: (() => void) | undefined;
   const onSignal = () => {
+    if (stopWaiting) return stopWaiting();
     interrupted = true;
     cli.log("Cancelling...");
     void cli.cancelActive().finally(() => cli.close().finally(() => process.exit(130)));
@@ -274,6 +278,18 @@ export async function main(argv: string[]): Promise<number> {
       case "export-otio": {
         const [project] = need(rest, 1, "export-otio <project_id> [--out file]");
         return print(await cli.run("export_timeline", { project_id: project, format: "otio", ...(values.out ? { output_path: abs(values.out) } : {}) }));
+      }
+      case "studio": {
+        const opened = await cli.call("open_studio", values.project ? { project_id: values.project } : {});
+        if (opened.isError) return print(opened);
+        process.stdout.write(`${String(opened.data.url)}\n`);
+        if (opened.data.built === false && opened.data.note) cli.log(String(opened.data.note));
+        cli.log("Open the address above in a browser on this computer; it carries a private token. Press Ctrl-C to stop the studio.");
+        await new Promise<void>((resolve) => {
+          stopWaiting = resolve;
+        });
+        cli.log("Stopping the studio.");
+        return 0;
       }
       default:
         throw new UsageError(`Unknown command "${command}".\n\n${USAGE}`);

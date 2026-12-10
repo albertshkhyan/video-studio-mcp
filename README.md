@@ -9,7 +9,7 @@ The agent works on a saved, editable project, not on files. It imports media, bu
 - **Frame-accurate:** time is stored as integer ticks (705,600,000 per second), so NTSC rates such as 29.97 stay exact.
 - **Honest capabilities:** effects that are not implemented are refused, never approximated. `list_capabilities` reports what this machine supports.
 
-> **Status: 0.4 ("Smarter editing").** The core editing, analysis, planning and export pipeline works end to end, with transcription, captions and narration (0.2) and the audio and colour studio (0.3). 0.4 adds quality checks with machine- and human-readable reports, blur detection, jump cuts, repeated-take removal, highlight and short-form cut-downs in several lengths, B-roll suggestions, reframing to vertical, and optional local AI analysis: OCR, scene descriptions, subtitle translation and content search. The visual studio is on the [roadmap](ROADMAP.md).
+> **Status: 0.5 ("Studio and interchange", in progress).** The core editing, analysis, planning and export pipeline works end to end, with transcription, captions and narration (0.2), the audio and colour studio (0.3), and quality checks, smarter automatic edits and optional local AI analysis (0.4). 0.5 adds a visual studio in the browser, OpenTimelineIO import and export, proxies, transparent and image-sequence media, integration contracts and a command line. See the [roadmap](ROADMAP.md).
 
 ## Requirements
 
@@ -95,6 +95,8 @@ Environment variables override individual settings.
 | `engines.tesseract.path` / `.languages` | `VIDEO_STUDIO_TESSERACT` | `tesseract` / `eng` | OCR binary and languages (`eng+deu`) |
 | `engines.ollama.enabled` / `.url` | | `false` / `http://127.0.0.1:11434` | Local Ollama server; must be a loopback address or it stays off |
 | `engines.ollama.visionModel` / `.textModel` | | none | `{ name, license }` for `describe_scenes` and `translate_subtitles` |
+| `studio.port` | `VIDEO_STUDIO_STUDIO_PORT` | `0` (any free port) | Loopback port of the visual studio; it only listens after `open_studio` |
+| `studio.staticDir` | | `apps/studio/dist` | Folder with the built studio |
 
 Relative paths in the config file are resolved from the config file's folder, and `~` means your home folder.
 
@@ -116,6 +118,7 @@ Relative paths in the config file are resolved from the config file's folder, an
 | Rendering | `render_frame` `render_segment` (both use proxies when present) `render_video` `get_render_status` `cancel_render` `validate_export` |
 | Interchange | `export_timeline` (OpenTimelineIO, JSON, SRT, VTT, ASS) `import_timeline` (OpenTimelineIO from Resolve, Kdenlive, Premiere via adapters, or this studio) |
 | Integrations | `import_artifacts` (renders from motion-graphics tools, Blender, 2D animation, with placement by time or marker) `build_demo_project` (Demo Pilot submissions: scenes, narration, captions, markers) `deliver_project` (video, subtitles, thumbnail, OTIO and `delivery.json` in one folder) |
+| Studio | `open_studio` (the visual editor's address) `get_studio_requests` `respond_to_studio_request` (instructions the user typed in the studio) |
 | System | `list_capabilities` `check_dependencies` `get_system_resources` `get_license_report` `get_diagnostics` |
 
 The server also offers:
@@ -155,6 +158,14 @@ The agent runs these tools in order:
 8. `render_frame` around a few cuts, so the agent can check them visually.
 9. `render_video` with the `youtube_1080p` preset. The result includes the ffprobe validation report.
 
+## Studio
+
+`apps/studio` is a visual editor in the browser: a media library, source and program monitors, a multi-track timeline (drag to move, trim edges with ripple, roll, slip and slide, snapping, zoom, waveforms and thumbnails), an inspector for clips, tracks and media, the effects and transitions catalogue, colour controls, an audio mixer, a subtitle editor, history with snapshots, and a render queue. Its assistant panel shows edit plans to preview and approve or reject, analysis results with measured and AI-made findings kept apart, transcript search, before and after frames, and a live log of every tool call, the agent's and yours.
+
+Ask the agent to run `open_studio`, or run `npx video-studio studio`, and open the address it prints. The studio is a view and a remote control: every change is a call to the same tools the agent uses, checked and undoable the same way, and frames and playback are rendered by the server. Edits made by the agent appear as they happen. Text typed in the assistant panel goes to the agent, which reads it with `get_studio_requests` and answers with `respond_to_studio_request`.
+
+The studio listens on 127.0.0.1 only, and only after `open_studio`. The address carries a random token, new each time the server starts, that the browser exchanges for a session cookie; see [SECURITY.md](SECURITY.md). `npm run build` builds it; `npm run dev:studio` runs it with hot reload against a server whose studio address is in `VIDEO_STUDIO_URL`.
+
 ## Command line
 
 `video-studio` (in `apps/cli`) starts the same server and calls its tools, for scripts and CI. It contains no editing logic of its own.
@@ -168,6 +179,7 @@ npx video-studio demo submission.json --deliver out/demo
 npx video-studio artifacts proj_ab12cd34ef56 renders/artifacts.json
 npx video-studio import-otio edit.otio --name "From Resolve"
 npx video-studio export-otio proj_ab12cd34ef56 --out out/edit.otio
+npx video-studio studio --project proj_ab12cd34ef56     # open the visual studio; Ctrl-C stops it
 ```
 
 Jobs are followed until they finish; Ctrl-C cancels them. `--no-wait` returns the job id instead. Settings come from the same config file and environment variables as the server. Exit codes: 0 success, 1 tool error, 2 usage error.
@@ -177,6 +189,7 @@ Jobs are followed until they finish; Ctrl-C cancels them. `--no-wait` returns th
 ```
 apps/mcp-server        MCP server (tools, resources, prompts)
 apps/cli               `video-studio` command: a thin MCP client of the server
+apps/studio            Visual studio (React, Vite): a view over the server's tools, no editing logic
 packages/project-schema  Versioned project format (Zod), time maths, effect catalog
 packages/timeline        Editing operations, undo/redo (pure functions, no I/O)
 packages/core            Config, path guard, safe subprocesses, jobs, project store

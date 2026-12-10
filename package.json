@@ -14,9 +14,9 @@
     "node": ">=20.3"
   },
   "scripts": {
-    "build": "tsc -b",
+    "build": "tsc -b && npm run build -w video-studio-studio",
     "clean": "tsc -b --clean",
-    "typecheck": "tsc -b",
+    "typecheck": "tsc -b && npm run typecheck -w video-studio-studio",
     "test": "vitest run",
     "test:watch": "vitest",
     "smoke": "npm run build && node apps/mcp-server/scripts/smoke.mjs",
@@ -28,7 +28,8 @@
     "smoke:motion": "npm run build && node apps/mcp-server/scripts/motion-smoke.mjs",
     "smoke:interchange": "npm run build && node apps/mcp-server/scripts/interchange-smoke.mjs",
     "schemas": "node scripts/generate-schemas.mjs",
-    "smoke:integrations": "npm run build && node apps/mcp-server/scripts/integrations-smoke.mjs"
+    "smoke:integrations": "npm run build && node apps/mcp-server/scripts/integrations-smoke.mjs",
+    "dev:studio": "npm run dev -w video-studio-studio"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

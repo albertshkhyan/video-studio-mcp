@@ -31,8 +31,7 @@ const PLANNED = [
   { feature: "Object tracking that copes with scale change, rotation and occlusion", engine: "optional OpenCV adapter", status: "planned" },
   { feature: "OpenColorIO colour management (ACES, camera log transforms)", engine: "OCIO (evaluated; no FFmpeg filter in common builds; see docs/color-management.md)", status: "planned" },
   { feature: "Mixing to a target loudness per track, audio-only normalisation tool", engine: "FFmpeg loudnorm", status: "planned" },
-  { feature: "OpenTimelineIO nested stacks, image-sequence references and other editors' effects on import", engine: "OTIO", status: "planned" },
-  { feature: "Visual studio (React dashboard)", engine: "apps/studio", status: "planned" }
+  { feature: "OpenTimelineIO nested stacks, image-sequence references and other editors' effects on import", engine: "OTIO", status: "planned" }
 ];
 
 async function caps(studio: Studio): Promise<{ caps?: FfmpegCapabilities; error?: StudioError }> {
@@ -121,6 +120,13 @@ export const systemTools: ToolModule = (server, studio) => {
               delivery: { tool: "deliver_project", format: "video_studio.delivery v1", contents: ["video (validated)", "srt/vtt", "thumbnail", "otio", "asset manifest"] },
               external_servers_required: false,
               cli: "video-studio (apps/cli): the same tools from scripts"
+            },
+            studio: {
+              tool: "open_studio",
+              what: "a local visual editor (apps/studio) in the browser: media library, monitors, multi-track timeline, inspector, effects, mixer, subtitles, history, render queue and an assistant panel",
+              how: "every edit is a call to these same tools; nothing is edited in the browser",
+              requests: { tools: ["get_studio_requests", "respond_to_studio_request"], note: "instructions the user types in the studio's assistant panel" },
+              access: "127.0.0.1 only, with a one-time token in the address"
             },
             quality: { tool: "run_quality_check", checks: "timeline (gaps, short clips, upscaling, framing, frame rate, speed, gain, transitions, A/V sync, subtitles) and rendered file (export validation, stream lengths, black, frozen and blurry frames, audio)", visual_review: "contact sheet for the agent; the server does not judge the frames" },
             reports: [

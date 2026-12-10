@@ -5,6 +5,7 @@ video-studio-mcp keeps one canonical project per edit and treats every output as
 ```
  MCP client ──stdio──▶ apps/mcp-server ──▶ ProjectStore (JSON on disk, undo history)
  apps/cli ─────stdio──▶ (same server, spawned as a child process)
+ apps/studio ──HTTP on 127.0.0.1──▶ (same server: ToolRegistry, StudioHub, store and job events)
                          │                    ▲
                          │   pure edits       │
                          ├──▶ packages/timeline (operations on VideoProject)
@@ -46,6 +47,7 @@ video-studio-mcp keeps one canonical project per edit and treats every output as
 | `integrations/whisper` | Runs whisper.cpp on extracted 16 kHz audio and parses its JSON into transcripts (words, sentences, confidence) | core, media-engine |
 | `integrations/piper` | Lists configured voices with their licences and synthesises speech with Piper, then sets pace and loudness with FFmpeg | core, media-engine |
 | `apps/mcp-server` | MCP tools, resources and prompts; turns agent input (seconds, snake_case) into engine calls (ticks) | all of the above |
+| `apps/studio` | The visual studio: React 19 views and a Zustand store of server state. Every edit is a tool call; frames, playback, waveforms and thumbnails come from the server. No editing logic | react, react-dom, zustand (Vite to build) |
 | `apps/cli` | The `video-studio` command: spawns the server over stdio and calls its tools, following jobs to the end. No editing logic | @modelcontextprotocol/client, video-studio-mcp |
 
 Modules from the target layout, such as the audio engine and color engine, are added once they have real work to do. They are not created as empty packages.
@@ -127,6 +129,16 @@ Specialised tools (motion graphics, Blender, 2D animation, Demo Pilot) stay sepa
 - **`import_artifacts`** reads an artifact manifest (size-capped, schema-checked), imports each item like `import_media` or `import_image_sequence` with its licence and an `origin` (producer, item id, role, the editable source project), and optionally places it. A placement anchors to seconds or to a timeline marker, so a graphic follows an edit point; the default track depends on the role. Failures are per item.
 - **`build_demo_project`** turns a Demo Pilot submission into a new project in one job. `planDemo` (pure) decides scenes from the storyboard, else feature ranges, else whole media; narration is spoken first (Piper, if a licensed voice is configured) so each scene can be lengthened to fit it, with a held last frame for recordings. One `mutate` then builds the Demo, Narration, Captions and Titles tracks, transitions, markers for features and interactions, and the motion graphics, so the build is one undo step.
 - **`deliver_project`** renders, validates with ffprobe, writes SRT/VTT, a thumbnail and the OTIO timeline into a new folder, and lists everything in `delivery.json`, itself checked against `DeliveryManifestSchema` before it is written.
+
+## Studio
+
+The studio is a second way into the same tools, not a second editor.
+
+- **One set of tools.** `createServerFactory` registers every tool module on each MCP connection through `instrumented`, which logs each call to the `StudioHub` as `agent`. `DashboardController` builds a `ToolRegistry` from the same modules: it records each tool's input schema and handler instead of serving MCP, and `call()` validates the input with that schema and runs the handler, logging the call as `studio`. The validation, path checks, revision checks, undo history and job handling are the tools' own.
+- **Events.** `ProjectStore` and `JobManager` emit change events (project revisions, plans, analyses, transcripts, job progress at most every 250 ms). The HTTP server forwards them, with the hub's activity and requests, as Server-Sent Events. The browser refetches what changed, so agent edits show up within a moment and concurrent edits fail with a revision conflict instead of overwriting each other.
+- **Frontend.** The store holds server views (`get_timeline`, `list_assets`, `get_project_status`) and UI state only: selection, playhead, zoom, open panels. A drag in the timeline is turned into one tool call (`move_clip`, `trim_clip` with its mode, `add_clip`) on release, with `expected_revision`. The program monitor shows `render_frame` stills and plays `render_segment` chunks; the source monitor plays the original or its proxy through `/api/file`.
+- **Requests.** Text typed in the assistant panel is stored in `dataDir/studio/requests.json` (control characters stripped, 4000 characters at most). The agent reads it with `get_studio_requests`, treating it as the user's words, and answers with `respond_to_studio_request`.
+- **HTTP.** `node:http` on 127.0.0.1, started by `open_studio`. The security checks are listed in [SECURITY.md](SECURITY.md).
 
 ## Quality checks
 

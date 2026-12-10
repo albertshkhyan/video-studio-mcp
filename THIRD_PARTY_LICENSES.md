@@ -17,6 +17,16 @@ video-studio-mcp is licensed under Apache-2.0. This file lists what it depends o
 
 The server package (`apps/mcp-server`) does not depend on the client SDK. Only the CLI does.
 
+### Bundled into the studio (`apps/studio/dist`)
+
+| Package | Licence | Use |
+|---|---|---|
+| `react`, `react-dom` | MIT | UI |
+| `scheduler` | MIT | Dependency of react-dom |
+| `zustand` | MIT | State store of the studio UI |
+
+The studio is built into static files that the server serves. The build writes the full licence texts of everything in the bundle to `apps/studio/dist/licenses.txt` (served at `/licenses.txt`), and the script file names it in a banner. The server package itself does not depend on these packages.
+
 ## Development dependencies
 
 | Package | Licence |
@@ -24,6 +34,10 @@ The server package (`apps/mcp-server`) does not depend on the client SDK. Only t
 | `typescript` | Apache-2.0 |
 | `vitest` | MIT |
 | `@types/node` | MIT |
+| `vite` (with `rolldown`, `postcss`, `picomatch`, `nanoid`, `picocolors`, `source-map-js`) | MIT; ISC and BSD-3-Clause for the last two |
+| `lightningcss` (Vite's CSS minifier) | MPL-2.0; used as a build tool only, nothing of it is in the bundle |
+| `@vitejs/plugin-react` | MIT |
+| `@types/react`, `@types/react-dom`, `csstype` | MIT |
 
 ## External programs (not bundled)
 

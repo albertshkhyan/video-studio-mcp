@@ -286,7 +286,7 @@ Returns when done or after wait_seconds; then poll get_render_status.`,
       respond(async () => {
         if (job_id) return { data: jobView(await waitForJob(jobs, job_id, wait_seconds, ctx.mcpReq.signal)) };
         const list = jobs.list({ ...(project_id ? { projectId: project_id } : {}), limit: 20 });
-        return { data: { count: list.length, jobs: list.map((j) => ({ job_id: j.id, kind: j.kind, label: j.label, status: j.status, progress: j.progress, created_at: j.createdAt })) } };
+        return { data: { count: list.length, jobs: list.map((j) => ({ job_id: j.id, kind: j.kind, label: j.label, status: j.status, progress: j.progress === null ? null : Math.round(j.progress * 1000) / 10, created_at: j.createdAt })) } };
       })
   );
 

@@ -1,6 +1,8 @@
 import path from "node:path";
 import { JobManager, Logger, PathGuard, ProjectStore, type StudioConfig, ensureDir, loadConfig } from "@video-studio/core";
 import { Ffmpeg } from "@video-studio/media-engine";
+import type { DashboardController } from "./dashboard/controller.js";
+import { StudioHub } from "./dashboard/hub.js";
 
 export const SERVER_NAME = "video-studio-mcp";
 export const SERVER_VERSION = "0.5.0";
@@ -18,6 +20,10 @@ export interface Studio {
   jobs: JobManager;
   startedAt: string;
   recoveredJobs: number;
+  /** Activity log and studio-to-agent requests, shared by every connection and the studio. */
+  hub: StudioHub;
+  /** The local web studio; set up with the MCP server (createServerFactory). */
+  dashboard?: DashboardController;
 }
 
 export async function createStudio(options: { env?: NodeJS.ProcessEnv; cwd?: string } = {}): Promise<Studio> {
@@ -41,6 +47,7 @@ export async function createStudio(options: { env?: NodeJS.ProcessEnv; cwd?: str
     store: new ProjectStore(projectsDir, config.history.limit),
     jobs,
     startedAt: new Date().toISOString(),
-    recoveredJobs: recovered
+    recoveredJobs: recovered,
+    hub: new StudioHub(config.dataDir)
   };
 }

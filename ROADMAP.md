@@ -48,7 +48,7 @@ Moved to later milestones: crops that pan within a shot (needs keyframed positio
 
 ## 0.5: Studio and interchange (in progress)
 
-- React studio (`apps/studio`): media library, monitors, multi-track timeline, inspector, plan approval, render queue. It uses the same project store and services; no timeline logic lives in the frontend.
+- Done: visual studio (`apps/studio`, opened with `open_studio` or `video-studio studio`): media library, source and program monitors, multi-track timeline with drag, trim, ripple, roll, slip, slide, snapping, zoom, waveforms and thumbnails, inspector, effects and transitions, colour controls, mixer, subtitle editor, history and snapshots, render queue, and an assistant panel (requests to the agent, plan preview and approval, analysis, transcript search, before/after, activity log). Every edit is a call to the server's own tools; no timeline logic lives in the frontend
 - Done: wipes, slides, pushes, zoom and shape transitions; keyframed scale, position and opacity with easing (Ken Burns, crops that pan within a shot); shape masks; camera shake; stepped speed ramps; motion tracking that can drive another clip
 - Done: OpenTimelineIO export and import (lossless round trip through this studio; other editors' cuts, gaps, speed, dissolves and markers), preview proxies, image-sequence import (alpha kept), GIF, PNG-sequence and transparent (ProRes 4444, VP9 WebM) export, transparent WebM read with its alpha
 - Done: integration contracts (artifact manifests for motion-graphics-mcp, Blender and 2D renders with placement by time or marker; Demo Pilot submissions built into an edited, narrated, captioned project; delivery folders with `delivery.json`), with JSON Schemas and examples

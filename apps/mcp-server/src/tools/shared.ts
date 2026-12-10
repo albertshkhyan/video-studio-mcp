@@ -18,7 +18,9 @@ import { randomId, requireAsset, sourceFrameSize } from "@video-studio/timeline"
 import type { Studio } from "../studio.js";
 import { protectedPaths, slug, stamp } from "../util.js";
 
-export type ToolModule = (server: McpServer, studio: Studio) => void;
+/** What a tool module needs from a server: only registerTool, so the studio's registry can stand in for it. */
+export type ToolHost = Pick<McpServer, "registerTool">;
+export type ToolModule = (server: ToolHost, studio: Studio) => void;
 
 export const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
 /** Changes the project (undoable) or writes new files; never deletes. */

@@ -52,6 +52,15 @@ export const ConfigFileSchema = z.strictObject({
     })
     .default({ maxHeight: 540 }),
   history: z.strictObject({ limit: z.number().int().min(1).max(1000).default(100) }).default({ limit: 100 }),
+  /** The local studio (web dashboard). It only starts when asked (open_studio or `video-studio studio`). */
+  studio: z
+    .strictObject({
+      /** Loopback port; 0 picks a free one each time. */
+      port: z.number().int().min(0).max(65535).default(0),
+      /** Built studio files (apps/studio/dist); found automatically in this repository. */
+      staticDir: z.string().optional()
+    })
+    .default({ port: 0 }),
   logLevel: z.enum(["error", "warn", "info", "debug"]).default("info"),
   /** Optional external engines. Core editing never needs them. */
   engines: z
@@ -136,6 +145,7 @@ export const ENV_OVERRIDES = {
   VIDEO_STUDIO_FFPROBE: "FFprobe executable",
   VIDEO_STUDIO_HWACCEL: '"auto" or "off"',
   VIDEO_STUDIO_LOG_LEVEL: "error | warn | info | debug",
+  VIDEO_STUDIO_STUDIO_PORT: "Loopback port for the studio dashboard (0 = any free port)",
   VIDEO_STUDIO_WHISPER: "whisper.cpp CLI binary",
   VIDEO_STUDIO_WHISPER_MODEL: "whisper.cpp ggml model file",
   VIDEO_STUDIO_PIPER: "Piper binary",
@@ -262,10 +272,22 @@ export function loadConfig(options: LoadConfigOptions = {}): StudioConfig {
     limits: file.limits,
     preview: file.preview,
     history: file.history,
+    studio: {
+      port: studioPort(env.VIDEO_STUDIO_STUDIO_PORT, file.studio.port, warnings),
+      ...(file.studio.staticDir ? { staticDir: resolveFrom(baseDir, file.studio.staticDir) } : {})
+    },
     logLevel: level === "error" || level === "warn" || level === "info" || level === "debug" ? level : file.logLevel,
     source,
     warnings
   };
+}
+
+function studioPort(value: string | undefined, fallback: number, warnings: string[]): number {
+  if (value === undefined) return fallback;
+  const n = Number(value);
+  if (Number.isInteger(n) && n >= 0 && n <= 65535) return n;
+  warnings.push(`VIDEO_STUDIO_STUDIO_PORT "${value}" is not a port number; using ${fallback}.`);
+  return fallback;
 }
 
 /** Config with secrets-free, path-only fields, safe to show to agents. */
@@ -280,6 +302,7 @@ export function describeConfig(config: StudioConfig): Record<string, unknown> {
     limits: config.limits,
     preview: config.preview,
     history: config.history,
+    studio: { port: config.studio.port },
     logLevel: config.logLevel,
     engines: {
       whisper: { path: config.engines.whisper.path, model: config.engines.whisper.model ?? null, language: config.engines.whisper.language },
