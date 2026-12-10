@@ -172,6 +172,10 @@ The studio is a second way into the same tools, not a second editor.
 
 A cold chunked preview costs about 50 % more than one pass (each chunk starts its own FFmpeg and decodes from its seek point), and pays off from the first re-render after an edit. The two encoders take about the same time here because the filter graph, not the encoder, is the bottleneck. These numbers are from generated test media; `--media` runs the same steps on real files.
 
+## Production skills
+
+`skills/<name>/SKILL.md` files (Agent Skills format) carry the craft knowledge that tool descriptions do not: rules, examples written as tool calls, anti-patterns, and validation criteria split into **measured** (a tool can check it) and **review** (someone must look or listen), which mirrors the measured/heuristic/AI split in the tools themselves. `apps/mcp-server/src/skills.ts` serves them as resources (`video-studio://skills`, `video-studio://skills/{name}`): the name must match `[a-z0-9-]` and the file is always `<skills>/<name>/SKILL.md`, so no caller-controlled path is read. `tests/skills.test.ts` lints them against the source: every snake_case name in backticks must be a registered tool or appear in the code (parameters, presets, check names, strategies), single words must be string literals or keys there, no skill may recommend a planned effect, and every relative link must resolve.
+
 ## Quality checks
 
 `run_quality_check` runs timeline checks (always) and, when asked, checks of a render or an existing file. Every issue has a basis: `project` (read from the timeline), `measured` (from the file) or `heuristic` (a convention such as reading speed). Black and still stretches the timeline explains (gaps, dips to black, fades, stills) are marked as probably intended. The report is saved as JSON and Markdown; the contact sheet is for the agent or the user to look at, and the report states that the server did not review the frames.

@@ -40,7 +40,7 @@ Check that everything works (this generates small test clips with FFmpeg, then d
 ```bash
 npm test             # unit + engine integration tests
 npm run fixtures     # generate test media into fixtures/generated
-npm run smoke        # build, start the server over stdio, run 53 tool calls
+npm run smoke        # build, start the server over stdio, run 61 tool calls
 npm run smoke:speech # transcription, filler cuts, captions (with burn-in), narration, narration timing, ducking
 npm run smoke:speakers # speaker diarization, renaming, speaker-labelled transcripts and captions
 npm run smoke:audio-color # beats and cutting to music, audio QA, audio effects, colour correction, matching, scopes
@@ -114,7 +114,7 @@ Relative paths in the config file are resolved from the config file's folder, an
 | Area | Tools |
 |---|---|
 | Projects | `create_project` `list_projects` `open_project` `inspect_project` `get_project_status` `save_project` (snapshot) `restore_snapshot` `duplicate_project` `delete_project` `undo` `redo` |
-| Media | `import_media` `import_image_sequence` (numbered PNG/JPEG/TIFF/EXR/DPX frames, alpha kept) `inspect_media` `list_assets` `relink_asset` `remove_asset` `generate_proxy` `generate_thumbnails` `extract_frames` `generate_contact_sheet` `generate_waveform` `extract_audio` |
+| Media | `import_media` `import_image_sequence` (numbered PNG/JPEG/TIFF/EXR/DPX frames, alpha kept) `inspect_media` `list_assets` `relink_asset` `set_asset_license` `remove_asset` `generate_proxy` `generate_thumbnails` `extract_frames` `generate_contact_sheet` `generate_waveform` `extract_audio` |
 | Timeline | `get_timeline` `create_track` `update_track` `remove_track` `add_clip` `update_clip` `remove_clip` `split_clip` `trim_clip` (trim, ripple, roll, slip, slide) `move_clip` `ripple_delete` `set_clip_speed` `add_keyframe` `add_transition` `apply_effect` `update_effect` `remove_effect` `add_marker` `remove_marker` `update_subtitles` |
 | Motion | `add_keyframe` (scale, position, opacity, volume; linear, hold and eased) `remove_keyframes` `animate_clip` (Ken Burns zooms and pans) `speed_ramp` `track_motion` (follow a region; another clip can move with it) |
 | Analysis | `analyze_video` `detect_silence` `detect_scenes` `detect_black_frames` `detect_frozen_frames` `detect_blurry_frames` `detect_beats` `track_motion` `analyze_audio` `get_analysis` |
@@ -132,8 +132,10 @@ Relative paths in the config file are resolved from the config file's folder, an
 
 The server also offers:
 
-- **Resources:** projects, timelines, analysis results, transcripts, edit plans, the effect catalog, export presets and caption presets, under `video-studio://…`.
+- **Resources:** projects, timelines, analysis results, transcripts, edit plans, the effect catalog, export presets, caption presets and the production skills, under `video-studio://…`.
 - **Prompts:** `tighten_talking_head`, `rough_cut`, `caption_and_clean`, `narrate_outline`, `export_for_platform`, `quality_check`, `clean_up_audio`, `color_grade`, `cut_to_music` and `cut_down_recording`.
+
+**Production skills:** [skills/](skills/README.md) holds 17 skills for agents: editing, storytelling, composition, shot selection, rhythm, continuity, sound design, colour, short-form, product videos, tutorials, screen recordings, captions, accessibility, QA, export and licensing. Each has rules, worked examples with real tool calls, anti-patterns, and validation criteria marked as measured (a tool checks it) or review (someone has to look). They are served as `video-studio://skills/{name}` and can be linked into Claude Code as native skills. A test keeps every tool, parameter and preset they name in step with the code.
 
 **Captions:** presets `youtube`, `shorts`, `reels`, `tiktok`, `tutorial`, `documentary` and `product_demo`, scaled to the project size, with word highlighting or karaoke timing. Captions are built through the current edit and keep word timings, so later cuts keep them in sync. Transcripts are stored as `ai_interpretation`, never as measurements.
 
@@ -215,9 +217,10 @@ integrations/tesseract   Tesseract adapter (OCR)
 integrations/sherpa-onnx sherpa-onnx adapter (speaker diarization)
 integrations/ollama      Local Ollama client (loopback only)
 scripts/                 Fixture and JSON Schema generators
-tests/                   Engine integration tests against real FFmpeg
+tests/                   Engine integration tests against real FFmpeg, skills checks
 examples/integrations    Example artifact manifest and Demo Pilot submission
 docs/                    Design notes (colour management, integration contracts)
+skills/                  Production skills for agents (SKILL.md each), also served as MCP resources
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the design, [SECURITY.md](SECURITY.md) for the threat model, and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for licensing.

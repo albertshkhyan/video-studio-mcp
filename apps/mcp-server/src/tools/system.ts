@@ -2,11 +2,12 @@ import { statfs } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import * as z from "zod/v4";
-import { type StudioError, describeConfig, toStudioError } from "@video-studio/core";
+import { NON_COMMERCIAL_LICENSE, type StudioError, describeConfig, toStudioError } from "@video-studio/core";
 import { CONTAINER_RULES, EXPORT_PRESETS, type FfmpegCapabilities, codecSupport } from "@video-studio/media-engine";
 import { EFFECT_CATALOG, PROJECT_SCHEMA_VERSION } from "@video-studio/project-schema";
 import { CAPTION_PRESETS } from "@video-studio/subtitle-engine";
 import { engineStatus, findExecutable } from "../engines.js";
+import { type LicenseFlag, licenseFlags } from "../importing.js";
 import type { Studio } from "../studio.js";
 import { SERVER_NAME, SERVER_VERSION } from "../studio.js";
 import { respond } from "../util.js";
@@ -346,11 +347,34 @@ export const systemTools: ToolModule = (server, studio) => {
           ],
           paid_services: "none required"
         };
+        data.voices = studio.config.engines.piper.voices.map((v) => ({
+          voice_id: v.id,
+          license: v.license,
+          ...(v.attribution ? { attribution: v.attribution } : {}),
+          ...(NON_COMMERCIAL_LICENSE.test(v.license) ? { non_commercial: true } : {})
+        }));
         if (project_id) {
           const project = await studio.store.load(project_id);
-          data.project_media = project.assets.map((a) => ({ asset_id: a.id, name: a.name, license: a.license ?? "not recorded" }));
-          const unlicensed = project.assets.filter((a) => !a.license).length;
-          if (unlicensed) data.project_note = `${unlicensed} asset(s) have no licence recorded. Record it when importing (import_media license) before publishing.`;
+          const media = project.assets.map((a) => ({ asset_id: a.id, name: a.name, license: a.license ?? "not recorded", flags: licenseFlags(a.license) }));
+          data.project_media = media;
+          const count = (flag: LicenseFlag) => media.filter((m) => m.flags.includes(flag)).length;
+          const summary = {
+            assets: media.length,
+            unknown: count("unknown"),
+            non_commercial: count("non_commercial"),
+            no_derivatives: count("no_derivatives"),
+            share_alike: count("share_alike"),
+            attribution_missing: count("attribution_missing")
+          };
+          data.project_summary = summary;
+          const notes: string[] = [];
+          if (summary.unknown) notes.push(`${summary.unknown} asset(s) have no licence (SPDX id) recorded: treat them as not cleared. Record it with set_asset_license.`);
+          if (summary.non_commercial) notes.push(`${summary.non_commercial} asset(s) look non-commercial (NC): not usable in ads, product videos or monetised work.`);
+          if (summary.no_derivatives) notes.push(`${summary.no_derivatives} asset(s) look no-derivatives (ND): cutting, grading or overlaying them may not be allowed.`);
+          if (summary.share_alike) notes.push(`${summary.share_alike} asset(s) are share-alike (SA): check that the video may be released under the same licence.`);
+          if (summary.attribution_missing) notes.push(`${summary.attribution_missing} CC BY asset(s) have no attribution line recorded.`);
+          if (notes.length) data.project_note = notes.join(" ");
+          data.disclaimer = "Flags are read from the recorded SPDX ids; they are a checklist, not legal advice.";
         }
         return { data };
       })

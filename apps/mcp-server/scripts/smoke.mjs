@@ -169,7 +169,19 @@ try {
   const status = (await call("get_project_status", { project_id: P })).data;
   assert.equal(status.snapshots.length, 1);
   await call("list_capabilities", { section: "effects" });
-  await call("get_license_report", { project_id: P });
+  const lic0 = (await call("get_license_report", { project_id: P })).data;
+  assert.equal(lic0.project_summary.unknown, 0, "imported with CC0, so nothing is unknown");
+  const setLic = (await call("set_asset_license", { project_id: P, asset_ids: [asset.music], license: { spdx: "CC-BY-NC-SA-4.0", source_url: "https://example.org/track" } })).data;
+  assert.deepEqual(setLic.assets[0].flags, ["non_commercial", "share_alike", "attribution_missing"]);
+  const lic1 = (await call("get_license_report", { project_id: P })).data;
+  assert.equal(lic1.project_summary.non_commercial, 1);
+  assert.match(lic1.project_note, /non-commercial/);
+  await call("set_asset_license", { project_id: P, asset_ids: [asset.logo], license: null });
+  assert.equal((await call("get_license_report", { project_id: P })).data.project_summary.unknown, 1);
+  await call("set_asset_license", { project_id: P, asset_ids: ["asset_nope"], license: null }, { expectError: true, match: /not found|No asset|Unknown asset/i });
+  await call("undo", { project_id: P });
+  await call("undo", { project_id: P });
+  assert.equal((await call("get_license_report", { project_id: P })).data.project_summary.non_commercial, 0, "licence edits are undoable");
   await call("get_diagnostics");
   await call("get_system_resources");
   await call("delete_project", { project_id: P }, { expectError: true, match: /confirm/ });
@@ -179,6 +191,13 @@ try {
   assert.match(res.contents[0].text, /Captions/);
   const { prompts } = await client.listPrompts();
   assert.ok(prompts.length >= 4);
+  const skillIndex = JSON.parse((await client.readResource({ uri: "video-studio://skills" })).contents[0].text);
+  assert.equal(skillIndex.length, 17, "all production skills are served");
+  const qaSkill = (await client.readResource({ uri: "video-studio://skills/video-qa" })).contents[0];
+  assert.equal(qaSkill.mimeType, "text/markdown");
+  assert.match(qaSkill.text, /## Validation criteria/);
+  await assert.rejects(client.readResource({ uri: "video-studio://skills/..%2F..%2Fpackage.json" }));
+  await assert.rejects(client.readResource({ uri: "video-studio://skills/no-such-skill" }));
 
   console.error(`\nSmoke test passed (${step} tool calls). Work dir: ${work}`);
 } finally {

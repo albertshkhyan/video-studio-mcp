@@ -3,6 +3,7 @@ import { StudioError } from "@video-studio/core";
 import { EXPORT_PRESETS } from "@video-studio/media-engine";
 import { EFFECT_CATALOG, IdSchema } from "@video-studio/project-schema";
 import { CAPTION_PRESETS } from "@video-studio/subtitle-engine";
+import { listSkills, readSkill } from "./skills.js";
 import type { Studio } from "./studio.js";
 import { analysisView, planView, timelineView } from "./views.js";
 
@@ -107,5 +108,26 @@ export function registerResources(server: McpServer, studio: Studio): void {
     "video-studio://catalog/presets",
     { title: "Export presets", description: "Export presets with codec, quality and loudness settings", mimeType: JSON_MIME },
     async (uri) => json(uri, EXPORT_PRESETS)
+  );
+
+  server.registerResource(
+    "skills",
+    "video-studio://skills",
+    { title: "Production skills", description: "Index of production skills (editing, storytelling, sound, colour, captions, QA, export, licensing...): rules, examples, anti-patterns and validation criteria for using these tools well", mimeType: JSON_MIME },
+    async (uri) => json(uri, (await listSkills()).map((s) => ({ ...s, uri: `video-studio://skills/${s.name}` })))
+  );
+
+  server.registerResource(
+    "skill",
+    new ResourceTemplate("video-studio://skills/{name}", {
+      list: async () => ({ resources: (await listSkills()).map((s) => ({ uri: `video-studio://skills/${s.name}`, name: s.name, description: s.description, mimeType: "text/markdown" })) })
+    }),
+    { title: "Production skill", description: "One production skill as Markdown (SKILL.md)", mimeType: "text/markdown" },
+    async (uri, { name }) => {
+      const id = Array.isArray(name) ? name[0] : name;
+      const text = id ? await readSkill(id) : undefined;
+      if (text === undefined) throw new ResourceNotFoundError(uri.href);
+      return { contents: [{ uri: uri.href, mimeType: "text/markdown", text }] };
+    }
   );
 }

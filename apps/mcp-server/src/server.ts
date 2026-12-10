@@ -11,6 +11,7 @@ import { SERVER_NAME, SERVER_VERSION, type Studio } from "./studio.js";
 import { TOOL_MODULES } from "./tools/index.js";
 
 export const INSTRUCTIONS = `Video Studio edits video non-destructively: source files are never changed; every edit updates a saved project and can be undone.
+Production guidance (rules, examples, anti-patterns, validation criteria) for editing, storytelling, sound, colour, captions, short-form, tutorials, QA, export and licensing: read the resources video-studio://skills and video-studio://skills/{name}.
 
 Workflow: create_project -> import_media (absolute paths inside the allowed folders) -> create_track -> add_clip -> edit (trim_clip, split_clip, ripple_delete, apply_effect, add_transition...) -> render_frame / render_segment / preview_project to check (previews are cached in chunks, so re-checking after a small edit is fast) -> render_video. export_project / import_project move a whole editable project.
 - Times are seconds. Timeline times unless a field says source_*. Everything snaps to the project frame rate.
