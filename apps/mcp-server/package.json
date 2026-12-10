@@ -29,6 +29,7 @@
     "@video-studio/ollama": "0.1.0",
     "@video-studio/piper": "0.1.0",
     "@video-studio/project-schema": "0.1.0",
+    "@video-studio/sherpa-onnx": "0.1.0",
     "@video-studio/subtitle-engine": "0.1.0",
     "@video-studio/tesseract": "0.1.0",
     "@video-studio/timeline": "0.1.0",

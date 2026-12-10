@@ -22,6 +22,7 @@ video-studio-mcp keeps one canonical project per edit and treats every output as
                          ├──▶ integrations/whisper   ──▶ whisper-cli  (optional, separate process)
                          ├──▶ integrations/piper     ──▶ piper        (optional, separate process)
                          ├──▶ integrations/tesseract ──▶ tesseract    (optional, separate process)
+                         ├──▶ integrations/sherpa-onnx ─▶ sherpa-onnx-offline-speaker-diarization (optional, separate process)
                          ├──▶ integrations/ollama    ──▶ Ollama HTTP on 127.0.0.1 (optional, off by default)
                          │
                          └──▶ packages/media-engine ──▶ ffmpeg / ffprobe (separate processes)
@@ -41,10 +42,11 @@ video-studio-mcp keeps one canonical project per edit and treats every output as
 | `visual-qa` | Deterministic checks of a timeline and of a rendered file, and the JSON/Markdown report | core, media-engine, project-schema, timeline |
 | `exporters` | OpenTimelineIO: `toOtio` writes a project; `parseOtio` reads an untrusted document (sizes capped, every field checked) and `buildTimeline` turns it into tracks, reporting what has no equivalent. Pure functions; media is resolved by the caller | project-schema, timeline |
 | `integration-sdk` | The file contracts other tools use (artifact manifest, Demo Pilot submission, delivery manifest) as Zod schemas and generated JSON Schemas, plus the pure parts of using them: demo scene planning (lengths, held frames, caption chunks, markers) and placement resolution. Producers can depend on it alone | zod |
-| `ai-analysis` | Engine-independent AI analysis: merging OCR samples into segments, prompts and checks for model answers, lexical content search | none |
+| `ai-analysis` | Engine-independent AI analysis: merging OCR samples into segments, prompts and checks for model answers, lexical content search, assigning speaker turns to transcript words | none |
 | `integrations/tesseract` | Runs Tesseract on extracted frames and parses its TSV into lines with confidence | core |
 | `integrations/ollama` | Minimal client for a local Ollama server: loopback only, size-capped answers, JSON output | core |
 | `integrations/whisper` | Runs whisper.cpp on extracted 16 kHz audio and parses its JSON into transcripts (words, sentences, confidence) | core, media-engine |
+| `integrations/sherpa-onnx` | Runs sherpa-onnx speaker diarization on extracted 16 kHz mono audio and parses its turns (start, end, speaker, confidence) | core, media-engine |
 | `integrations/piper` | Lists configured voices with their licences and synthesises speech with Piper, then sets pace and loudness with FFmpeg | core, media-engine |
 | `apps/mcp-server` | MCP tools, resources and prompts; turns agent input (seconds, snake_case) into engine calls (ticks) | all of the above |
 | `apps/studio` | The visual studio: React 19 views and a Zustand store of server state. Every edit is a tool call; frames, playback, waveforms and thumbnails come from the server. No editing logic | react, react-dom, zustand (Vite to build) |
@@ -202,6 +204,8 @@ It then turns the numbers into issues with severities and suggestions. For the t
 - **Captions** are ordinary cues on a subtitle track, with optional per-word timings and a `captionStyle`. `wordsToCues` breaks captions at sentence ends, pauses, the preset's line length and maximum duration, and balances two-line wrapping. Ripple edits move cues and their words, and drop words that were cut, so captions stay in sync without regenerating them.
 - **Burn-in:** for tracks with `burnIn`, the renderer writes one ASS file per track (sized to the project, cues windowed to the render range) and adds FFmpeg's `ass` filter after compositing. Cue text is escaped so ASS override tags in transcripts cannot take effect. Without libass the render stops with a clear error instead of silently dropping captions.
 - **Narration:** Piper reads text on stdin and writes a WAV file. FFmpeg then sets the pace (`atempo`, pitch kept) and loudness, and the result is imported as an asset with the voice licence recorded. Ducking writes ordinary volume keyframes, which stay editable.
+- **Narration timing:** `synchronizeNarration` (timeline package, pure) re-lays a narration track so the n-th clip starts at the n-th anchor (markers, the clip starts of a video track, or given times). Clips never overlap: one that would start inside the previous clip starts late, and the result says by how much. A long clip can be sped up (pitch kept) within a stated limit to end before the next anchor. Clips keep their source ranges, so it is one undoable edit and works for any narration, synthetic or recorded.
+- **Speakers** (`detect_speakers`): sherpa-onnx runs pyannote segmentation and a speaker-embedding model on a server-extracted 16 kHz mono WAV, then clusters the embeddings into speakers (a given count, or a distance threshold). The turns are stored as an analysis of kind `speakers` with `provenance: "ai_interpretation"` and labels `speaker_01`, `speaker_02`… `assignSpeakers` (ai-analysis, pure) gives each transcript word the speaker whose turn overlaps it most (nearest turn within 0.5 s otherwise) and splits segments where the speaker changes; the transcript records which analysis labelled it. `rename_speakers` changes labels in the analysis and in the transcripts it labelled. Captions break at speaker changes and carry the speaker into VTT voice tags (`<v Name>`) and the ASS `Name` field, which is stripped of commas, braces and backslashes.
 
 ## Jobs
 

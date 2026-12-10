@@ -39,6 +39,12 @@
       "path": "tesseract",
       "languages": "eng"
     },
+    "diarization": {
+      "path": "~/tools/sherpa-onnx/bin/sherpa-onnx-offline-speaker-diarization",
+      "segmentationModel": { "path": "~/models/sherpa-onnx-pyannote-segmentation-3-0/model.onnx", "license": "MIT", "attribution": "pyannote segmentation-3.0, CNRS" },
+      "embeddingModel": { "path": "~/models/wespeaker_en_voxceleb_resnet34.onnx", "license": "CC-BY-4.0", "attribution": "WeSpeaker ResNet34 trained on VoxCeleb" },
+      "threads": 2
+    },
     "ollama": {
       "enabled": false,
       "url": "http://127.0.0.1:11434",

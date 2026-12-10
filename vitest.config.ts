@@ -19,7 +19,8 @@ export default defineConfig({
       "@video-studio/whisper": pkg("whisper", "integrations"),
       "@video-studio/piper": pkg("piper", "integrations"),
       "@video-studio/tesseract": pkg("tesseract", "integrations"),
-      "@video-studio/ollama": pkg("ollama", "integrations")
+      "@video-studio/ollama": pkg("ollama", "integrations"),
+      "@video-studio/sherpa-onnx": pkg("sherpa-onnx", "integrations")
     }
   },
   test: {

@@ -6,6 +6,8 @@ export interface CueDraft {
   /** Lines joined with "\n". */
   text: string;
   words: CueWord[];
+  /** Set when every word of the cue has the same speaker. */
+  speaker?: string;
 }
 
 export interface SegmentOptions {
@@ -83,7 +85,8 @@ export function wordsToCues(words: readonly CueWord[], style: Pick<CaptionStyle,
       const chars = current.map((w) => w.text).join(" ").length;
       const sentenceDone = SENTENCE_END.test(prev.text);
       const clauseDone = CLAUSE_END.test(prev.text) && chars >= capacity * 0.6;
-      if (!fits || tooLong || paused || sentenceDone || clauseDone) flush();
+      const speakerChanged = (word.speaker ?? "") !== (prev.speaker ?? "");
+      if (!fits || tooLong || paused || sentenceDone || clauseDone || speakerChanged) flush();
     }
     current.push(word);
   }
@@ -93,7 +96,8 @@ export function wordsToCues(words: readonly CueWord[], style: Pick<CaptionStyle,
     start: g[0]!.start,
     end: g[g.length - 1]!.end,
     text: (wrapWords(g.map((w) => w.text), style.maxCharsPerLine, style.maxLines) ?? [g.map((w) => w.text).join(" ")]).join("\n"),
-    words: g
+    words: g,
+    ...(g[0]!.speaker ? { speaker: g[0]!.speaker } : {})
   }));
   // Keep each caption readable for a minimum time without overlapping the next one.
   for (let i = 0; i < cues.length; i++) {

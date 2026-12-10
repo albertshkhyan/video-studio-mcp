@@ -53,5 +53,5 @@ Moved to later milestones: crops that pan within a shot (needs keyframed positio
 - Done: OpenTimelineIO export and import (lossless round trip through this studio; other editors' cuts, gaps, speed, dissolves and markers), preview proxies, image-sequence import (alpha kept), GIF, PNG-sequence and transparent (ProRes 4444, VP9 WebM) export, transparent WebM read with its alpha
 - Done: integration contracts (artifact manifests for motion-graphics-mcp, Blender and 2D renders with placement by time or marker; Demo Pilot submissions built into an edited, narrated, captioned project; delivery folders with `delivery.json`), with JSON Schemas and examples
 - Done: CLI (`apps/cli`) for scripted renders, deliveries and any tool call
-- Done: narration synced to scenes (in `build_demo_project`: scenes lengthen to fit the spoken narration)
-- Speaker diarization
+- Done: narration synced to scenes (in `build_demo_project`: scenes lengthen to fit the spoken narration) and `synchronize_narration` for any narration track (to markers, shot changes or given times, with optional speed-up within a limit)
+- Done: speaker diarization through an optional sherpa-onnx adapter (`detect_speakers`, `rename_speakers`): speaker turns as AI interpretations, speaker-labelled transcripts, search by speaker, speakers in VTT and ASS captions, model licences recorded and non-commercial licences flagged

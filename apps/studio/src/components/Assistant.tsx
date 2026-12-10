@@ -362,6 +362,11 @@ function Transcript() {
         {matches?.map((m, i) => (
           <li key={i}>
             <div className="small">
+              {m.speaker && (
+                <span className="chip" title="Speaker label from diarization (AI interpretation)">
+                  {m.speaker}
+                </span>
+              )}{" "}
               <strong>{m.text}</strong> <span className="muted tiny">{Math.round(m.confidence * 100)}%</span>
             </div>
             <div className="muted tiny">{m.context}</div>

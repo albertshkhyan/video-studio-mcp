@@ -27,6 +27,11 @@ function assTime(ticks: Ticks): string {
  * Cue text is untrusted. Braces would start override blocks and backslashes
  * escape sequences, so both are neutralised; control characters are dropped.
  */
+/** The informational Name field of a Dialogue line: no field separators, override braces or line breaks. */
+export function assName(speaker: string | undefined): string {
+  return (speaker ?? "").replace(/[\u0000-\u001f\u007f,{}\\]/g, " ").replace(/\s+/g, " ").trim().slice(0, 64);
+}
+
 export function assText(text: string, uppercase = false): string {
   let out = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").replace(/\r\n?/g, "\n");
   out = out.replace(/\{/g, "(").replace(/\}/g, ")").replace(/\\/g, "/");
@@ -150,11 +155,13 @@ export function toAss(cues: readonly SubtitleCue[], style: CaptionStyle, canvas:
     "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
   ];
   const events: string[] = [];
+  let name = "";
   const dialogue = (start: Ticks, end: Ticks, styleName: string, text: string) => {
-    if (end > start && text) events.push(`Dialogue: 0,${assTime(start)},${assTime(end)},${styleName},,0,0,0,,${text}`);
+    if (end > start && text) events.push(`Dialogue: 0,${assTime(start)},${assTime(end)},${styleName},${name},0,0,0,,${text}`);
   };
   for (const cue of [...cues].sort((a, b) => a.start - b.start)) {
     if (cue.end <= cue.start || !cue.text.trim()) continue;
+    name = assName(cue.speaker);
     if (style.highlight === "karaoke" && wordsAlign(cue)) {
       dialogue(cue.start, cue.end, "Karaoke", karaokeText(cue, cue.words, style));
     } else if (style.highlight === "word" && wordsAlign(cue)) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mergeTextSamples, plausibleText, readTranslation, sanitizeDescription, searchContent, translationBatches } from "./index.js";
+import { assignSpeakers, mergeTextSamples, plausibleText, readTranslation, sanitizeDescription, searchContent, speakerAt, speakerSummary, translationBatches } from "./index.js";
 
 describe("on-screen text", () => {
   it("merges repeated readings and drops symbol noise", () => {
@@ -49,5 +49,50 @@ describe("searchContent", () => {
     expect(hits[0]!.score).toBe(1);
     expect(hits[1]!.matched).toEqual(["screen"]);
     expect(searchContent(docs, "  ", { limit: 5 })).toEqual([]);
+  });
+});
+
+describe("speakers", () => {
+  const turns = [
+    { start: 0, end: 10, speaker: "speaker_00", confidence: 0.9 },
+    { start: 12, end: 20, speaker: "speaker_01", confidence: 0.8 },
+    { start: 19, end: 30, speaker: "speaker_00", confidence: 0.7 }
+  ];
+  const w = (text: string, start: number, end: number) => ({ text, start, end, confidence: 1 });
+
+  it("picks the speaker covering most of a span, or the nearest within reach", () => {
+    expect(speakerAt(turns, 2, 4, 1)).toBe("speaker_00");
+    expect(speakerAt(turns, 17, 20.5, 1)).toBe("speaker_01");
+    expect(speakerAt(turns, 18, 21, 1)).toBe("speaker_00"); // a tie goes to the first label
+    expect(speakerAt(turns, 10.5, 11, 1)).toBe("speaker_00");
+    expect(speakerAt(turns, 40, 41, 1)).toBeUndefined();
+  });
+
+  it("labels words, fills gaps and splits segments at a change of speaker", () => {
+    let n = 0;
+    const segments = [
+      { id: "seg_a", start: 0, end: 16, text: "hello there yes indeed", confidence: 0.9, words: [w("hello", 1, 2), w("there", 9, 10.8), w("yes", 13, 14), w("indeed", 15, 16)] },
+      { id: "seg_b", start: 50, end: 52, text: "lost", confidence: 0.5, words: [] }
+    ];
+    const out = assignSpeakers(segments, turns, { reach: 0.5, newId: () => `seg_new${++n}` });
+    expect(out.splits).toBe(1);
+    expect(out.inferredWords).toBe(0);
+    expect(out.segments.map((s) => [s.id, s.speaker, s.text])).toEqual([
+      ["seg_a", "speaker_00", "hello there"],
+      ["seg_new1", "speaker_01", "yes indeed"],
+      ["seg_b", undefined, "lost"]
+    ]);
+    expect(out.segments[0]!.end).toBe(10.8);
+    expect(out.segments[1]!.words.every((x) => x.speaker === "speaker_01")).toBe(true);
+    // Running again with other labels replaces the old ones.
+    const again = assignSpeakers(out.segments, [{ start: 0, end: 100, speaker: "Anna", confidence: 1 }], { reach: 0, newId: () => "x" });
+    expect(again.segments.filter((s) => s.words.length).every((s) => s.speaker === "Anna")).toBe(true);
+  });
+
+  it("summarises speaking time per speaker", () => {
+    expect(speakerSummary(turns).map((s) => [s.speaker, s.total, s.turns])).toEqual([
+      ["speaker_00", 21, 2],
+      ["speaker_01", 8, 1]
+    ]);
   });
 });

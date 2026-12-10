@@ -44,6 +44,9 @@
       "path": "integrations/ollama"
     },
     {
+      "path": "integrations/sherpa-onnx"
+    },
+    {
       "path": "apps/mcp-server"
     },
     {

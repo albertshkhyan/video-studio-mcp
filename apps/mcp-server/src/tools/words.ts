@@ -99,7 +99,7 @@ export function timelineWords(project: VideoProject, transcripts: readonly Trans
         const length = Math.max(w.end - w.start, 1);
         for (const span of sourceRangeToTimeline(project, transcript.assetId, w.start, w.start + length, { trackIds: [track.id] })) {
           const visible = (span.end - span.start) * (speed.get(span.clipId) ?? 1);
-          if (visible * 2 >= length) words.push({ start: span.start, end: span.end, text: w.text });
+          if (visible * 2 >= length) words.push({ start: span.start, end: span.end, text: w.text, ...(w.speaker ? { speaker: w.speaker } : {}) });
         }
       }
     }
@@ -233,7 +233,8 @@ Next: get_transcript / search_transcript, generate_subtitles, create_edit_plan w
                 created_at: t.createdAt,
                 segments: t.segments.length,
                 keeps_fillers: t.parameters.keepFillers ?? null,
-                range: { start: sec(t.range.start), end: sec(t.range.end) }
+                range: { start: sec(t.range.start), end: sec(t.range.end) },
+                ...(t.speakerAnalysisId ? { speakers: [...new Set(t.segments.map((s) => s.speaker).filter(Boolean))], speaker_analysis_id: t.speakerAnalysisId } : {})
               }))
             }
           };
@@ -250,6 +251,7 @@ Next: get_transcript / search_transcript, generate_subtitles, create_edit_plan w
             provenance: t.provenance,
             note: UNTRUSTED,
             total_segments: t.segments.length,
+            ...(t.speakerAnalysisId ? { speaker_analysis_id: t.speakerAnalysisId, speaker_note: "Speakers come from detect_speakers (ai_interpretation)." } : {}),
             offset,
             ...(offset + page.length < t.segments.length ? { next_offset: offset + page.length } : {}),
             segments: page.map((s) => ({
@@ -257,9 +259,10 @@ Next: get_transcript / search_transcript, generate_subtitles, create_edit_plan w
               source_start: sec(s.start),
               source_end: sec(s.end),
               text: s.text,
+              ...(s.speaker ? { speaker: s.speaker } : {}),
               confidence: Math.round(s.confidence * 1000) / 1000,
               timeline: appearances(project, t.assetId, s.start, s.end),
-              ...(include_words ? { words: s.words.map((w) => ({ text: w.text, start: sec(w.start), end: sec(w.end), confidence: Math.round(w.confidence * 100) / 100 })) } : {})
+              ...(include_words ? { words: s.words.map((w) => ({ text: w.text, start: sec(w.start), end: sec(w.end), confidence: Math.round(w.confidence * 100) / 100, ...(w.speaker ? { speaker: w.speaker } : {}) })) } : {})
             }))
           }
         };
@@ -270,21 +273,25 @@ Next: get_transcript / search_transcript, generate_subtitles, create_edit_plan w
     "search_transcript",
     {
       title: "Search transcript",
-      description: `Find where words or a phrase are spoken (case and punctuation ignored), with source times and the current timeline positions. Searches the latest transcript of each asset unless transcript_id is given. Example: {query: "pricing page"}. ${UNTRUSTED}`,
+      description: `Find where words or a phrase are spoken (case and punctuation ignored), with source times and the current timeline positions. Searches the latest transcript of each asset unless transcript_id is given. With speaker, only words said by that speaker (after detect_speakers). Example: {query: "pricing page"}. ${UNTRUSTED}`,
       inputSchema: z.strictObject({
         project_id: ProjectId,
         query: z.string().min(1).max(200),
+        speaker: z.string().min(1).max(128).optional().describe("Only matches said by this speaker (label or name from detect_speakers)"),
         transcript_id: TranscriptId.optional(),
         max_results: z.number().int().min(1).max(200).default(50)
       }),
       annotations: READ_ONLY
     },
-    async ({ project_id, query, transcript_id, max_results }) =>
+    async ({ project_id, query, speaker, transcript_id, max_results }) =>
       respond(async () => {
         const tokens = query.split(/\s+/).map(normalizeWord).filter(Boolean);
         if (tokens.length === 0) throw new StudioError("invalid_input", "The query has no words.");
         const project = await store.load(project_id);
         const transcripts = await loadTranscripts(studio, project_id, transcript_id ? [transcript_id] : undefined);
+        if (speaker !== undefined && !transcripts.some((t) => t.speakerAnalysisId)) {
+          throw new StudioError("invalid_input", "These transcripts have no speakers yet.", "Run detect_speakers on the asset first.");
+        }
         const matches: Array<Record<string, unknown>> = [];
         let total = 0;
         for (const t of transcripts) {
@@ -292,6 +299,7 @@ Next: get_transcript / search_transcript, generate_subtitles, create_edit_plan w
             const norm = segment.words.map((w) => normalizeWord(w.text));
             for (let i = 0; i + tokens.length <= norm.length; i++) {
               if (!tokens.every((tok, k) => norm[i + k] === tok)) continue;
+              if (speaker !== undefined && !segment.words.slice(i, i + tokens.length).every((w) => w.speaker === speaker)) continue;
               total++;
               if (matches.length >= max_results) continue;
               const first = segment.words[i]!;
@@ -302,6 +310,7 @@ Next: get_transcript / search_transcript, generate_subtitles, create_edit_plan w
                 segment_id: segment.id,
                 text: segment.words.slice(i, i + tokens.length).map((w) => w.text).join(" "),
                 context: segment.text.slice(0, 300),
+                ...(first.speaker ? { speaker: first.speaker } : {}),
                 source_start: sec(first.start),
                 source_end: sec(last.end),
                 confidence: Math.round(((first.confidence + last.confidence) / 2) * 100) / 100,
@@ -370,7 +379,7 @@ Writes a new "Captions" track unless track_id is given (its cues are replaced). 
             words: out.result.words,
             preset: args.preset,
             burn_in: track.burnIn,
-            sample: track.cues.slice(0, 5).map((c) => ({ start: sec(c.start), end: sec(c.end), text: c.text })),
+            sample: track.cues.slice(0, 5).map((c) => ({ start: sec(c.start), end: sec(c.end), text: c.text, ...(c.speaker ? { speaker: c.speaker } : {}) })),
             provenance: "Generated from ai_interpretation transcripts: proofread names and numbers before publishing.",
             ...(warnings.length ? { warnings } : {}),
             next_step: "Look at a frame with render_frame (burn_in) or edit cue text with update_subtitles; export_timeline writes srt/vtt/ass."

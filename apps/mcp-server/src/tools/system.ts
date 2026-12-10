@@ -1,5 +1,6 @@
 import { statfs } from "node:fs/promises";
 import os from "node:os";
+import path from "node:path";
 import * as z from "zod/v4";
 import { type StudioError, describeConfig, toStudioError } from "@video-studio/core";
 import { CONTAINER_RULES, EXPORT_PRESETS, type FfmpegCapabilities } from "@video-studio/media-engine";
@@ -23,8 +24,7 @@ const CORE_FILTERS: Record<string, string[]> = {
 
 /** Features from the roadmap that are not implemented, stated plainly. */
 const PLANNED = [
-  { feature: "Speaker diarization", engine: "optional adapter", status: "planned" },
-  { feature: "Narration sync to scenes, script import from files", engine: "Piper + edit planner", status: "planned" },
+  { feature: "Narration script import from files, re-synthesising narration to fit a scene", engine: "Piper + edit planner", status: "planned" },
   { feature: "Face / object detection with boxes, embedding-based (semantic) search, video summaries", engine: "optional local models", status: "planned" },
   { feature: "Quality checks of the result by a vision model (subjective review)", engine: "optional local models", status: "planned" },
   { feature: "Continuous speed curves (time remapping) and keyframed masks", engine: "FFmpeg", status: "planned" },
@@ -97,7 +97,8 @@ export const systemTools: ToolModule = (server, studio) => {
               { kind: "beats", tool: "detect_beats", provenance: "measured", note: "Tempo and beat grid are estimates from the signal; check on music with tempo changes." },
               { kind: "on_screen_text", tool: "detect_text", provenance: "ai_interpretation", needs: "Tesseract (optional, Apache-2.0)" },
               { kind: "scene_descriptions", tool: "describe_scenes", provenance: "ai_interpretation", needs: "local Ollama with a vision model (optional, off by default)" },
-              { kind: "motion_track", tool: "track_motion", provenance: "measured", note: "Template matching of a region; stops when the match gets weak. Check the track sheet." }
+              { kind: "motion_track", tool: "track_motion", provenance: "measured", note: "Template matching of a region; stops when the match gets weak. Check the track sheet." },
+              { kind: "speakers", tool: "detect_speakers", provenance: "ai_interpretation", needs: "sherpa-onnx with a segmentation and a speaker-embedding model (optional, configured with their licences)", then: ["rename_speakers", "search_transcript speaker", "generate_subtitles (speaker per cue)"] }
             ],
             search: { tool: "search_video_content", over: ["transcripts", "on_screen_text", "scene_descriptions"], method: "lexical (words), not semantic" },
             reframing: { tool: "reframe_video", aspects: ["9:16", "4:5", "1:1"], method: "a crop per shot from measured detail and motion, fixed or (motion: follow) panning within the shot; heuristic choice" },
@@ -148,7 +149,8 @@ export const systemTools: ToolModule = (server, studio) => {
           const engines = await engineStatus(studio);
           data.speech = {
             transcription: { ...engines.transcription, tools: ["transcribe_audio", "get_transcript", "search_transcript", "generate_subtitles", "remove_fillers"], provenance: "ai_interpretation" },
-            narration: { ...engines.narration, tools: ["list_voices", "generate_narration"] },
+            narration: { ...engines.narration, tools: ["list_voices", "generate_narration", "synchronize_narration"] },
+            diarization: { ...engines.diarization, tools: ["detect_speakers", "rename_speakers"], provenance: "ai_interpretation" },
             translation: { tool: "translate_subtitles", needs: "local Ollama with a text model (optional, off by default)", provenance: "ai_interpretation", models: "list_available_models" },
             captions: {
               presets: CAPTION_PRESETS.map((p) => ({ id: p.id, name: p.name, description: p.description })),
@@ -256,6 +258,13 @@ export const systemTools: ToolModule = (server, studio) => {
               license: "GPL-3.0 (piper1-gpl) / MIT (archived rhasspy/piper)",
               bundled: false,
               note: "Run as a separate program, never linked. Each voice model has its own licence, recorded per voice in the config and on every narration asset."
+            },
+            {
+              name: "sherpa-onnx",
+              license: "Apache-2.0",
+              bundled: false,
+              note: "Speaker diarization, run as a separate program. The segmentation and embedding models have their own licences, recorded in the config and on every speakers analysis.",
+              models: [studio.config.engines.diarization.segmentationModel, studio.config.engines.diarization.embeddingModel].filter((m) => m !== undefined).map((m) => ({ file: path.basename(m.path), license: m.license, ...(m.attribution ? { attribution: m.attribution } : {}) }))
             }
           ],
           runtime_dependencies: [

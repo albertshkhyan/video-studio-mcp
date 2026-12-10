@@ -871,7 +871,7 @@ export function setSubtitleCues(
       end: snap(project, c.end),
       text: c.text,
       ...(c.speaker ? { speaker: c.speaker } : {}),
-      ...(c.words?.length ? { words: c.words.map((w) => ({ start: snap(project, w.start), end: Math.max(snap(project, w.start), snap(project, w.end)), text: w.text })) } : {})
+      ...(c.words?.length ? { words: c.words.map((w) => ({ start: snap(project, w.start), end: Math.max(snap(project, w.start), snap(project, w.end)), text: w.text, ...(w.speaker ? { speaker: w.speaker } : {}) })) } : {})
     };
   });
   track.cues = mode === "replace" ? created : [...track.cues, ...created];
@@ -950,4 +950,98 @@ export function applyDucking(
   }
   if (changed.length === 0) tools.warn("No clip on the track overlaps the ranges to duck under.");
   return { clipsChanged: changed, duckedRanges: merged.length };
+}
+
+// ---------------------------------------------------------------------------
+// Narration synchronisation
+
+export interface NarrationSyncOptions {
+  /** Timeline instants (ticks) the clips should start at, in any order. */
+  anchors: readonly Ticks[];
+  /** Added to every anchor (a short delay after a cut sounds natural). */
+  offset: Ticks;
+  /** Space kept between a clip that runs long and the next clip. */
+  minGap: Ticks;
+  /** Speed a clip up (pitch kept) to end before the next anchor, up to this factor; 1 = never. */
+  maxSpeedUp: number;
+  /** Where the clips after the last anchor go: one after another (minGap apart), or where they are. */
+  extraClips: "follow" | "keep";
+}
+
+export interface NarrationSyncEntry {
+  clipId: string;
+  from: Ticks;
+  to: Ticks;
+  anchor?: Ticks;
+  /** How far after its anchor the clip starts because the clip before it ran long. */
+  late: Ticks;
+  /** How far the clip still runs past the next anchor. */
+  overrun: Ticks;
+  speedUp?: number;
+}
+
+/**
+ * Re-lay the clips of a narration track so the n-th clip (by current start)
+ * starts at the n-th anchor. Clips never overlap: a clip that would start
+ * before the previous one ends starts late, and a long clip may be sped up
+ * (within maxSpeedUp) to end before the next anchor. Every clip keeps its
+ * source range, so the change is fully reversible with undo.
+ */
+export function synchronizeNarration(
+  project: VideoProject,
+  tools: EditTools,
+  trackId: string,
+  options: NarrationSyncOptions
+): { entries: NarrationSyncEntry[]; unusedAnchors: Ticks[] } {
+  const track = requireTrack(project, trackId);
+  assertUnlocked(track);
+  if (track.kind !== "audio") throw new TimelineError("incompatible", `Track "${track.name}" is not an audio track.`);
+  if (track.clips.length === 0) throw new TimelineError("invalid_argument", `Track "${track.name}" has no clips to synchronise.`);
+  if (!(options.maxSpeedUp >= 1 && options.maxSpeedUp <= 2)) throw new TimelineError("invalid_argument", "maxSpeedUp must be between 1 and 2.");
+  const anchors = [...new Set(options.anchors.map((a) => Math.max(0, snap(project, a + options.offset))))].sort((a, b) => a - b);
+  if (anchors.length === 0) throw new TimelineError("invalid_argument", "No anchors to synchronise to.");
+  const clips = [...track.clips].sort((a, b) => a.start - b.start);
+  track.clips = [];
+  const entries: NarrationSyncEntry[] = [];
+  let prevEnd = 0;
+  for (const [i, clip] of clips.entries()) {
+    const from = clip.start;
+    const anchor = anchors[i];
+    const gapAfterPrev = i === 0 ? 0 : prevEnd + options.minGap;
+    let start: Ticks;
+    if (anchor !== undefined) start = Math.max(anchor, gapAfterPrev);
+    else if (options.extraClips === "keep") start = Math.max(clip.start, gapAfterPrev);
+    else start = gapAfterPrev;
+    start = Math.max(start, snap(project, start, "ceil"));
+    clip.start = start;
+    track.clips.push(clip);
+    const next = anchors[i + 1];
+    let speedUp: number | undefined;
+    if (anchor !== undefined && next !== undefined && clipEnd(clip) > next - options.minGap && options.maxSpeedUp > 1) {
+      const window = next - options.minGap - start;
+      const needed = window > 0 ? clip.duration / window : Infinity;
+      const factor = Math.min(needed, options.maxSpeedUp);
+      if (factor > 1.001) {
+        const current = clip.speed.num / clip.speed.den;
+        const speed = reduceRational({ num: Math.round(current * factor * 1000), den: 1000 });
+        setClipSpeed(project, clip.id, speed, false);
+        speedUp = Math.round(factor * 1000) / 1000;
+      }
+    }
+    prevEnd = clipEnd(clip);
+    entries.push({
+      clipId: clip.id,
+      from,
+      to: clip.start,
+      ...(anchor !== undefined ? { anchor } : {}),
+      late: anchor !== undefined ? clip.start - anchor : 0,
+      overrun: anchor !== undefined && next !== undefined ? Math.max(0, prevEnd - next) : 0,
+      ...(speedUp ? { speedUp } : {})
+    });
+  }
+  sortTrack(track);
+  const late = entries.filter((e) => e.late > 0).length;
+  if (late) tools.warn(`${late} clip(s) start after their anchor because the clip before runs long.`);
+  if (clips.length > anchors.length) tools.warn(`${clips.length - anchors.length} clip(s) had no anchor and were ${options.extraClips === "keep" ? "left in place where possible" : "placed one after another"}.`);
+  return { entries, unusedAnchors: anchors.slice(clips.length) };
 }

@@ -13,6 +13,7 @@ import { qaTools } from "./qa.js";
 import { reframeTools } from "./reframe.js";
 import { renderTools } from "./render.js";
 import type { ToolModule } from "./shared.js";
+import { speakerTools } from "./speakers.js";
 import { systemTools } from "./system.js";
 import { timelineTools } from "./timeline.js";
 import { voiceTools } from "./voice.js";
@@ -27,6 +28,7 @@ export const TOOL_MODULES: readonly ToolModule[] = [
   audioTools,
   colorTools,
   wordTools,
+  speakerTools,
   voiceTools,
   planningTools,
   motionTools,

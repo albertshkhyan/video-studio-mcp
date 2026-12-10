@@ -212,6 +212,7 @@ export interface TranscriptMatch {
   source_start: number;
   source_end: number;
   confidence: number;
+  speaker?: string;
   timeline: Array<{ track_id: string; clip_id: string; start: number; end: number }>;
 }
 

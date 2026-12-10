@@ -2,14 +2,14 @@
 
 A local-first [Model Context Protocol](https://modelcontextprotocol.io) server that lets AI agents (Claude Code, Cursor, Codex and other MCP clients) edit, analyse and export video with FFmpeg.
 
-The agent works on a saved, editable project, not on files. It imports media, builds a multi-track timeline, trims and arranges clips, adds effects and transitions, and runs measured analyses (silence, scene cuts, black or frozen frames, loudness). With the optional local speech engines it also transcribes speech, edits by what is said, generates styled captions and adds narration. Automatic edits are proposed as plans that a person can review before they are applied. The agent can also look at rendered frames, and every export is checked with ffprobe.
+The agent works on a saved, editable project, not on files. It imports media, builds a multi-track timeline, trims and arranges clips, adds effects and transitions, and runs measured analyses (silence, scene cuts, black or frozen frames, loudness). With the optional local speech engines it also transcribes speech, tells speakers apart, edits by what is said, generates styled captions and adds narration timed to the picture. Automatic edits are proposed as plans that a person can review before they are applied. The agent can also look at rendered frames, and every export is checked with ffprobe.
 
 - **Non-destructive:** source media is never modified or overwritten. Every edit is undoable.
 - **Local and free:** no accounts, no paid APIs, no network access. FFmpeg does the work.
 - **Frame-accurate:** time is stored as integer ticks (705,600,000 per second), so NTSC rates such as 29.97 stay exact.
 - **Honest capabilities:** effects that are not implemented are refused, never approximated. `list_capabilities` reports what this machine supports.
 
-> **Status: 0.5 ("Studio and interchange", in progress).** The core editing, analysis, planning and export pipeline works end to end, with transcription, captions and narration (0.2), the audio and colour studio (0.3), and quality checks, smarter automatic edits and optional local AI analysis (0.4). 0.5 adds a visual studio in the browser, OpenTimelineIO import and export, proxies, transparent and image-sequence media, integration contracts and a command line. See the [roadmap](ROADMAP.md).
+> **Status: 0.5 ("Studio and interchange", in progress).** The core editing, analysis, planning and export pipeline works end to end, with transcription, captions and narration (0.2), the audio and colour studio (0.3), and quality checks, smarter automatic edits and optional local AI analysis (0.4). 0.5 adds a visual studio in the browser, OpenTimelineIO import and export, proxies, transparent and image-sequence media, integration contracts, a command line, and optional speaker diarization with narration timing. See the [roadmap](ROADMAP.md).
 
 ## Requirements
 
@@ -21,6 +21,7 @@ Optional, each enabling more tools (`list_capabilities` section `speech` shows w
 - **Burned-in captions:** an FFmpeg built with libass. Homebrew's plain `ffmpeg` lacks it; `brew install ffmpeg-full` has it (point `ffmpegPath`/`ffprobePath` at `/opt/homebrew/opt/ffmpeg-full/bin/`). Without it, captions still export as SRT, VTT and ASS.
 - **Transcription:** [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (`brew install whisper-cpp`) and a ggml model, e.g. `ggml-base.en.bin` or `ggml-small.bin`.
 - **Narration:** [Piper](https://github.com/OHF-Voice/piper1-gpl) (`pip install piper-tts`) and voice models (`.onnx` + `.onnx.json`). Check each voice's licence on its model card and record it in the config.
+- **Speaker diarization (who speaks when):** [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0). Download a prebuilt release archive for your platform and use its `bin/sherpa-onnx-offline-speaker-diarization`, plus two models: [pyannote segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0) (MIT) and a speaker-embedding model such as WeSpeaker ResNet34 trained on VoxCeleb (CC-BY-4.0; give attribution). Record each model's licence in the config. Avoid models whose licence is non-commercial (for example reverb-diarization); the server warns when a recorded licence says so.
 - **On-screen text (OCR):** [Tesseract](https://github.com/tesseract-ocr/tesseract) (`brew install tesseract`, Apache-2.0).
 - **Scene descriptions and subtitle translation:** [Ollama](https://github.com/ollama/ollama) (MIT) running locally, with a vision model and a text model you choose. Off by default; turn it on in the config and record each model's licence. Model licences differ: Qwen3 models are Apache-2.0, Gemma models use the Gemma Terms of Use, which restrict some uses. Frames and text are only sent to a loopback address.
 
@@ -40,7 +41,8 @@ Check that everything works (this generates small test clips with FFmpeg, then d
 npm test             # unit + engine integration tests
 npm run fixtures     # generate test media into fixtures/generated
 npm run smoke        # build, start the server over stdio, run 53 tool calls
-npm run smoke:speech # transcription, filler cuts, captions (with burn-in), narration, ducking
+npm run smoke:speech # transcription, filler cuts, captions (with burn-in), narration, narration timing, ducking
+npm run smoke:speakers # speaker diarization, renaming, speaker-labelled transcripts and captions
 npm run smoke:audio-color # beats and cutting to music, audio QA, audio effects, colour correction, matching, scopes
 npm run smoke:editing # quality checks, plan strategies, reframing, optional OCR and local models
 npm run smoke:motion  # transitions, keyframes, masks, Ken Burns, speed ramps, tracking, following reframes (frames are measured)
@@ -48,7 +50,7 @@ npm run smoke:interchange # GIF, PNG sequence and transparent exports, proxies, 
 npm run smoke:integrations # artifact manifests, a Demo Pilot submission built and delivered, the CLI
 ```
 
-`smoke:speech` needs whisper.cpp with a model and macOS `say` (to make a speech clip); it skips otherwise. Piper is replaced by a stub there, so it checks the narration contract, not voice quality.
+`smoke:speech` needs whisper.cpp with a model and macOS `say` (to make a speech clip); it skips otherwise. Piper is replaced by a stub there, so it checks the narration contract, not voice quality. `smoke:speakers` uses the real sherpa-onnx engine when `VIDEO_STUDIO_DIARIZATION`, `VIDEO_STUDIO_DIARIZATION_SEGMENTATION` and `VIDEO_STUDIO_DIARIZATION_EMBEDDING` (or `engines.diarization` in the local config) are set, and a stub with the same command-line contract otherwise.
 
 ## Connect an MCP client
 
@@ -92,6 +94,9 @@ Environment variables override individual settings.
 | `engines.whisper.language` / `.threads` | | `auto` / `4` | Default spoken language and CPU threads |
 | `engines.piper.path` | `VIDEO_STUDIO_PIPER` | `piper` | Piper binary |
 | `engines.piper.voices` | | `[]` | `{ id, model, license, attribution?, language? }` per voice; the licence is recorded on every narration asset |
+| `engines.diarization.path` | `VIDEO_STUDIO_DIARIZATION` | `sherpa-onnx-offline-speaker-diarization` | sherpa-onnx diarization binary |
+| `engines.diarization.segmentationModel` / `.embeddingModel` | | none | `{ path, license, attribution? }` each; `detect_speakers` is off until both are set |
+| `engines.diarization.threads` / `.timeoutMs` | | `2` / 2 hours | CPU threads per model and the time limit of one run |
 | `engines.tesseract.path` / `.languages` | `VIDEO_STUDIO_TESSERACT` | `tesseract` / `eng` | OCR binary and languages (`eng+deu`) |
 | `engines.ollama.enabled` / `.url` | | `false` / `http://127.0.0.1:11434` | Local Ollama server; must be a loopback address or it stays off |
 | `engines.ollama.visionModel` / `.textModel` | | none | `{ name, license }` for `describe_scenes` and `translate_subtitles` |
@@ -114,7 +119,7 @@ Relative paths in the config file are resolved from the config file's folder, an
 | Audio | `audio_quality_report` (asset, timeline mix or file) `enhance_audio` `apply_audio_ducking` `generate_waveform` `extract_audio` |
 | Colour | `analyze_colors` `apply_color_correction` (auto or manual) `match_color_grade` `apply_lut` `generate_color_scopes` `render_before_after` |
 | Automatic editing | `create_edit_plan` (remove_silence, remove_words, keep_segments, snap_to_beats, jump_cuts, remove_repeated_takes, highlights) `remove_silence` `remove_fillers` `synchronize_to_music` `generate_highlights` `generate_edit_alternatives` `suggest_broll` `reframe_video` (fixed or following crops) `preview_edit_plan` `apply_edit_plan` `reject_edit_plan` `list_edit_plans` |
-| Speech and captions | `transcribe_audio` `get_transcript` `search_transcript` `generate_subtitles` `apply_caption_style` `translate_subtitles` (local model) `remove_fillers` `list_voices` `generate_narration` `apply_audio_ducking` |
+| Speech and captions | `transcribe_audio` `get_transcript` `search_transcript` `generate_subtitles` `apply_caption_style` `translate_subtitles` (local model) `remove_fillers` `detect_speakers` `rename_speakers` `list_voices` `generate_narration` `synchronize_narration` `apply_audio_ducking` |
 | Rendering | `render_frame` `render_segment` (both use proxies when present) `render_video` `get_render_status` `cancel_render` `validate_export` |
 | Interchange | `export_timeline` (OpenTimelineIO, JSON, SRT, VTT, ASS) `import_timeline` (OpenTimelineIO from Resolve, Kdenlive, Premiere via adapters, or this studio) |
 | Integrations | `import_artifacts` (renders from motion-graphics tools, Blender, 2D animation, with placement by time or marker) `build_demo_project` (Demo Pilot submissions: scenes, narration, captions, markers) `deliver_project` (video, subtitles, thumbnail, OTIO and `delivery.json` in one folder) |
@@ -203,6 +208,7 @@ packages/ai-analysis     Engine-independent AI analysis: OCR merging, prompts an
 integrations/whisper     whisper.cpp adapter (transcription)
 integrations/piper       Piper adapter (narration)
 integrations/tesseract   Tesseract adapter (OCR)
+integrations/sherpa-onnx sherpa-onnx adapter (speaker diarization)
 integrations/ollama      Local Ollama client (loopback only)
 scripts/                 Fixture and JSON Schema generators
 tests/                   Engine integration tests against real FFmpeg

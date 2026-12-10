@@ -13,6 +13,16 @@ import { StudioError } from "./errors.js";
  *   3. ~/.config/video-studio/config.json
  * Environment variables then override individual fields (see ENV_OVERRIDES).
  */
+/** A model file for an optional engine, with the licence you checked on its model card. */
+const DiarizationModelSchema = z.strictObject({
+  path: z.string().min(1),
+  license: z.string().min(1).max(128).describe("SPDX id or LicenseRef-..."),
+  attribution: z.string().max(1000).optional()
+});
+
+/** Licence names that rule out commercial use (CC BY-NC and similar). */
+export const NON_COMMERCIAL_LICENSE = /(^|[^a-z])(nc|non[- ]?commercial)([^a-z]|$)/i;
+
 export const ConfigFileSchema = z.strictObject({
   $schema: z.string().optional(),
   /** Where projects, analysis results, renders and caches are stored. */
@@ -105,6 +115,18 @@ export const ConfigFileSchema = z.strictObject({
           timeoutMs: z.number().int().min(1000).default(60_000)
         })
         .default({ path: "tesseract", languages: "eng", timeoutMs: 60_000 }),
+      diarization: z
+        .strictObject({
+          /** sherpa-onnx speaker diarization binary (Apache-2.0). */
+          path: z.string().default("sherpa-onnx-offline-speaker-diarization"),
+          /** Speaker segmentation model (.onnx, e.g. pyannote segmentation-3.0, MIT). Off without it. */
+          segmentationModel: DiarizationModelSchema.optional(),
+          /** Speaker embedding model (.onnx, e.g. a 3D-Speaker or WeSpeaker model). Off without it. */
+          embeddingModel: DiarizationModelSchema.optional(),
+          threads: z.number().int().min(1).max(16).default(2),
+          timeoutMs: z.number().int().min(10_000).default(2 * 60 * 60_000)
+        })
+        .default({ path: "sherpa-onnx-offline-speaker-diarization", threads: 2, timeoutMs: 2 * 60 * 60_000 }),
       ollama: z
         .strictObject({
           /** Off unless turned on: scene descriptions and subtitle translation talk to a local Ollama server. */
@@ -123,6 +145,7 @@ export const ConfigFileSchema = z.strictObject({
       whisper: { path: "whisper-cli", language: "auto", threads: 4, timeoutMs: 2 * 60 * 60_000 },
       piper: { path: "piper", voices: [], timeoutMs: 30 * 60_000 },
       tesseract: { path: "tesseract", languages: "eng", timeoutMs: 60_000 },
+      diarization: { path: "sherpa-onnx-offline-speaker-diarization", threads: 2, timeoutMs: 2 * 60 * 60_000 },
       ollama: { enabled: false, url: "http://127.0.0.1:11434", timeoutMs: 180_000 }
     })
 });
@@ -149,7 +172,8 @@ export const ENV_OVERRIDES = {
   VIDEO_STUDIO_WHISPER: "whisper.cpp CLI binary",
   VIDEO_STUDIO_WHISPER_MODEL: "whisper.cpp ggml model file",
   VIDEO_STUDIO_PIPER: "Piper binary",
-  VIDEO_STUDIO_TESSERACT: "Tesseract OCR binary"
+  VIDEO_STUDIO_TESSERACT: "Tesseract OCR binary",
+  VIDEO_STUDIO_DIARIZATION: "sherpa-onnx speaker diarization binary"
 } as const;
 
 /** Loopback hosts an optional AI server may live on. */
@@ -251,6 +275,16 @@ export function loadConfig(options: LoadConfigOptions = {}): StudioConfig {
   const voices = piper.voices.map((v) => ({ ...v, model: resolveFrom(baseDir, v.model) }));
   for (const v of voices) if (!existsSync(v.model)) warnings.push(`Piper voice "${v.id}" model not found: ${v.model}.`);
   const binary = (p: string) => (p.includes("/") || p.includes("\\") ? resolveFrom(baseDir, p) : p);
+  const diarizationFile = file.engines.diarization;
+  const model = (m: typeof diarizationFile.segmentationModel, what: string) => {
+    if (!m) return undefined;
+    const resolved = { ...m, path: resolveFrom(baseDir, m.path) };
+    if (!existsSync(resolved.path)) warnings.push(`Diarization ${what} model not found: ${resolved.path}. Speaker detection is disabled.`);
+    if (NON_COMMERCIAL_LICENSE.test(m.license)) warnings.push(`The diarization ${what} model's licence "${m.license}" looks non-commercial; speaker labels made with it may not be usable in commercial work.`);
+    return resolved;
+  };
+  const segmentationModel = model(diarizationFile.segmentationModel, "segmentation");
+  const embeddingModel = model(diarizationFile.embeddingModel, "embedding");
   const ollama = { ...file.engines.ollama };
   if (ollama.enabled && !isLoopbackUrl(ollama.url)) {
     warnings.push(`engines.ollama.url must be a loopback address (http://127.0.0.1:11434); "${ollama.url}" was refused and Ollama is disabled.`);
@@ -262,6 +296,13 @@ export function loadConfig(options: LoadConfigOptions = {}): StudioConfig {
       whisper: { ...whisper, path: env.VIDEO_STUDIO_WHISPER ?? binary(whisper.path), ...(whisperModel ? { model: whisperModel } : {}) },
       piper: { ...piper, path: env.VIDEO_STUDIO_PIPER ?? binary(piper.path), voices },
       tesseract: { ...file.engines.tesseract, path: env.VIDEO_STUDIO_TESSERACT ?? binary(file.engines.tesseract.path) },
+      diarization: {
+        path: env.VIDEO_STUDIO_DIARIZATION ?? binary(diarizationFile.path),
+        threads: diarizationFile.threads,
+        timeoutMs: diarizationFile.timeoutMs,
+        ...(segmentationModel ? { segmentationModel } : {}),
+        ...(embeddingModel ? { embeddingModel } : {})
+      },
       ollama
     },
     dataDir,
@@ -308,6 +349,11 @@ export function describeConfig(config: StudioConfig): Record<string, unknown> {
       whisper: { path: config.engines.whisper.path, model: config.engines.whisper.model ?? null, language: config.engines.whisper.language },
       piper: { path: config.engines.piper.path, voices: config.engines.piper.voices.map((v) => ({ id: v.id, license: v.license, language: v.language })) },
       tesseract: { path: config.engines.tesseract.path, languages: config.engines.tesseract.languages },
+      diarization: {
+        path: config.engines.diarization.path,
+        segmentationModel: config.engines.diarization.segmentationModel ?? null,
+        embeddingModel: config.engines.diarization.embeddingModel ?? null
+      },
       ollama: {
         enabled: config.engines.ollama.enabled,
         url: config.engines.ollama.url,

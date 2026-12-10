@@ -269,7 +269,9 @@ export type Clip = z.infer<typeof ClipSchema>;
 export const CueWordSchema = z.object({
   start: TicksSchema,
   end: TicksSchema,
-  text: z.string().max(200)
+  text: z.string().max(200),
+  /** Speaker label or name from diarization (untrusted). */
+  speaker: z.string().max(128).optional()
 });
 export type CueWord = z.infer<typeof CueWordSchema>;
 
@@ -387,7 +389,7 @@ export type VideoProject = z.infer<typeof VideoProjectSchema>;
 export const ProvenanceSchema = z.enum(["measured", "heuristic", "ai_interpretation"]);
 export type Provenance = z.infer<typeof ProvenanceSchema>;
 
-export const AnalysisKindSchema = z.enum(["silence", "black_frames", "scenes", "frozen_frames", "loudness", "beats", "blurry_frames", "on_screen_text", "scene_descriptions", "motion_track"]);
+export const AnalysisKindSchema = z.enum(["silence", "black_frames", "scenes", "frozen_frames", "loudness", "beats", "blurry_frames", "on_screen_text", "scene_descriptions", "motion_track", "speakers"]);
 export type AnalysisKind = z.infer<typeof AnalysisKindSchema>;
 
 export const AnalysisSegmentSchema = z.object({
@@ -487,7 +489,9 @@ export const TranscriptWordSchema = z.object({
   end: TicksSchema,
   /** Untrusted text. */
   text: z.string().max(200),
-  confidence: z.number().min(0).max(1)
+  confidence: z.number().min(0).max(1),
+  /** Who says it, from a speakers analysis (AI interpretation; untrusted). */
+  speaker: z.string().max(128).optional()
 });
 export type TranscriptWord = z.infer<typeof TranscriptWordSchema>;
 
@@ -497,6 +501,8 @@ export const TranscriptSegmentSchema = z.object({
   end: TicksSchema,
   text: z.string().max(5000),
   confidence: z.number().min(0).max(1),
+  /** Who says the segment, when one speaker says all of it (AI interpretation; untrusted). */
+  speaker: z.string().max(128).optional(),
   words: z.array(TranscriptWordSchema).max(2000).default([])
 });
 export type TranscriptSegment = z.infer<typeof TranscriptSegmentSchema>;
@@ -517,6 +523,8 @@ export const TranscriptSchema = z.object({
   parameters: z.record(z.string(), z.union([z.number(), z.string(), z.boolean()])).default({}),
   segments: z.array(TranscriptSegmentSchema).max(100_000),
   /** Source range that was transcribed. */
-  range: z.object({ start: TicksSchema, end: TicksSchema })
+  range: z.object({ start: TicksSchema, end: TicksSchema }),
+  /** The speakers analysis whose labels are on the words and segments. */
+  speakerAnalysisId: IdSchema.optional()
 });
 export type Transcript = z.infer<typeof TranscriptSchema>;

@@ -210,6 +210,15 @@ try {
   assert.equal(narr.segments.length, 3);
   assert.equal(narr.segments[2].start, 9);
   assert.ok(Math.abs(narr.segments[1].start - (narr.segments[0].end + 0.4)) < 0.05, JSON.stringify(narr.segments));
+  // Narration timing: re-time the clips to anchors, then undo.
+  await call("synchronize_narration", { project_id: P, track_id: narr.track_id, anchors: "markers" }, { expectError: true, match: /no markers/ });
+  await call("synchronize_narration", { project_id: P, track_id: V1, anchors: "times", times: [1] }, { expectError: true, match: /not an audio track/ });
+  const sync = (await call("synchronize_narration", { project_id: P, track_id: narr.track_id, anchors: "times", times: [12, 1, 5], offset_seconds: 0.2 })).data;
+  assert.equal(sync.clips.length, 3);
+  assert.ok(Math.abs(sync.clips[0].to - 1.2) < 0.05, JSON.stringify(sync.clips));
+  assert.ok(sync.clips[1].to >= 5.2 - 0.05 && sync.clips[1].to >= sync.clips[0].to, JSON.stringify(sync.clips));
+  assert.ok(sync.clips[2].to >= 12.2 - 0.05, JSON.stringify(sync.clips));
+  await call("undo", { project_id: P });
   const duck = (await call("apply_audio_ducking", { project_id: P, track_id: A1, trigger: "clips", trigger_track_id: narr.track_id, duck_db: -14 })).data;
   assert.ok(duck.ducked_ranges >= 2);
   await call("apply_audio_ducking", { project_id: P, track_id: A1, trigger: "speech", trigger_track_id: V1 }, { expectError: true, match: /keyframes/ });
