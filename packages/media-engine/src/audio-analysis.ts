@@ -375,6 +375,8 @@ export interface AudioQualityReport {
     clippedSamples: number;
     clippingEvents: number;
     noiseFloorDbfs: number | null;
+    /** False when the audio has no passages clearly quieter than its typical level, so the "floor" is the programme itself. */
+    noiseFloorReliable: boolean;
     dcOffset: number[];
     silenceSeconds: number;
     shortTermLufs: { median: number | null; p10: number | null; p95: number | null };
@@ -476,7 +478,24 @@ export async function analyzeAudioQuality(ffmpeg: Ffmpeg, path: string, opts: Au
 
   const windowDb = windows.map((ms) => 10 * Math.log10(Math.max(ms, 1e-12)));
   const audible = windowDb.filter((d) => d > -90).sort((a, b) => a - b);
-  const noiseFloor = pct(audible, 0.1);
+  // Background noise is what remains in pauses: runs of at least 0.3 s that are 15 dB or more below the
+  // typical level (digital silence excluded). Single quiet windows at the edges of sounds do not count,
+  // and continuous music or a tone has no pauses, so then the floor is not reliable.
+  const typical = pct(audible, 0.5);
+  const pauseValues: number[] = [];
+  if (typical !== null) {
+    const minRun = Math.ceil(0.3 / (win / sr));
+    let run: number[] = [];
+    for (const d of [...windowDb, Infinity]) {
+      if (d > -90 && d < typical - 15) run.push(d);
+      else {
+        if (run.length >= minRun) pauseValues.push(...run.slice(1, -1));
+        run = [];
+      }
+    }
+  }
+  const noiseFloorReliable = pauseValues.length > 0;
+  const noiseFloor = noiseFloorReliable ? pct([...pauseValues].sort((a, b) => a - b), 0.5) : pct(audible, 0.1);
   const step = win / sr;
   const silences = runsOf(
     windowDb.map((d) => d < opts.silenceDb),
@@ -517,11 +536,11 @@ export async function analyzeAudioQuality(ffmpeg: Ffmpeg, path: string, opts: Au
       suggestion: "Export with loudness normalisation (render_video settings.loudness), or change clip/track volume."
     });
   }
-  if (noiseFloor !== null && noiseFloor > -50) {
+  if (noiseFloor !== null && noiseFloorReliable && noiseFloor > -50) {
     issues.push({
       severity: noiseFloor > -40 ? "warning" : "info",
       kind: "noise",
-      message: `Noise floor about ${round(noiseFloor)} dBFS (quietest 10% of the audio): audible hiss, hum or room noise.`,
+      message: `Noise floor about ${round(noiseFloor)} dBFS (level in the pauses): audible hiss, hum or room noise.`,
       suggestion: "Try audio_denoise or voice_enhance, and a high_pass for hum and rumble."
     });
   }
@@ -572,6 +591,7 @@ export async function analyzeAudioQuality(ffmpeg: Ffmpeg, path: string, opts: Au
       clippedSamples: clipped,
       clippingEvents: events.length,
       noiseFloorDbfs: noiseFloor === null ? null : round(noiseFloor),
+      noiseFloorReliable,
       dcOffset: dc.map((v) => round(v, 4)),
       silenceSeconds: round(silenceSeconds),
       shortTermLufs: { median: median === null ? null : round(median), p10: pct(sortedST, 0.1), p95: pct(sortedST, 0.95) }

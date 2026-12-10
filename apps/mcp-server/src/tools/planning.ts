@@ -1,8 +1,23 @@
 import * as z from "zod/v4";
 import { StudioError } from "@video-studio/core";
-import { DEFAULT_FILLERS, applyPlanOperations, assetsNeedingSilenceAnalysis, planKeepSegments, planRemoveSilence, planRemoveWords, planSnapToBeats } from "@video-studio/edit-planner";
-import type { AnalysisResult, EditPlan } from "@video-studio/project-schema";
-import { edit, projectDuration } from "@video-studio/timeline";
+import {
+  DEFAULT_FILLERS,
+  type Moment,
+  applyPlanOperations,
+  assetsNeedingSilenceAnalysis,
+  pickReferenceTrack,
+  planHighlights,
+  planIsCurrent,
+  planJumpCuts,
+  planKeepSegments,
+  planRemoveRepeatedTakes,
+  planRemoveSilence,
+  planRemoveWords,
+  planSnapToBeats,
+  suggestBroll
+} from "@video-studio/edit-planner";
+import type { AnalysisResult, EditPlan, VideoProject } from "@video-studio/project-schema";
+import { addMarker, edit, projectDuration } from "@video-studio/timeline";
 import type { Studio } from "../studio.js";
 import { WaitSeconds, jobView, respond, sec, waitForJob } from "../util.js";
 import { planView, projectHeader } from "../views.js";
@@ -47,6 +62,35 @@ const SnapToBeatsInput = {
   min_strength: z.number().min(0).max(1).default(0).describe("snap_to_beats: ignore beats weaker than this (0–1)")
 };
 
+const JumpCutsInput = {
+  min_pause_seconds: z.number().min(0.1).max(10).default(0.4).describe("jump_cuts: cut pauses at least this long"),
+  keep_pause_seconds: z.number().min(0).max(2).default(0.12).describe("jump_cuts: pause kept at each cut, half before and half after")
+};
+
+const RepeatedTakesInput = {
+  similarity: z.number().min(0.3).max(1).default(0.7).describe("remove_repeated_takes: share of the earlier take's words that must reappear in order in the later one"),
+  min_words: z.number().int().min(2).max(50).default(3).describe("remove_repeated_takes: ignore sentences shorter than this (fillers not counted)"),
+  lookahead: z.number().int().min(1).max(10).default(3).describe("remove_repeated_takes: how many following sentences to compare with"),
+  max_gap_seconds: z.number().min(1).max(120).default(15).describe("remove_repeated_takes: only compare sentences this close together")
+};
+
+const HighlightsInput = {
+  target_seconds: z.number().min(1).max(3600).optional().describe("highlights: length to cut down to, e.g. 30 for a short"),
+  keywords: z.array(z.string().min(1).max(100)).max(50).optional().describe("highlights: words or phrases that make a moment more relevant"),
+  max_moment_seconds: z.number().min(1).max(60).default(8).describe("highlights: footage without a transcript is split into moments no longer than this"),
+  moment_padding_seconds: z.number().min(0).max(2).default(0.15).describe("highlights: extra time kept around each chosen moment")
+};
+
+const momentView = (m: Moment) => ({
+  start: sec(m.start),
+  end: sec(m.end),
+  score: m.score,
+  selected: m.selected,
+  source: m.source,
+  ...(m.text ? { text: m.text.slice(0, 160) } : {}),
+  features: m.features
+});
+
 export const planningTools: ToolModule = (server, studio: Studio) => {
   const { store, jobs } = studio;
 
@@ -77,7 +121,7 @@ export const planningTools: ToolModule = (server, studio: Studio) => {
     await store.savePlan(plan);
     return {
       data: {
-        ...planView(plan, project.revision),
+        ...planView(plan, project),
         ...(ran.length ? { analyses_run: ran } : {}),
         next_step:
           plan.operations.length === 0
@@ -87,10 +131,10 @@ export const planningTools: ToolModule = (server, studio: Studio) => {
     };
   }
 
-  function planned(plan: EditPlan, revision: number, extra: Record<string, unknown> = {}) {
+  function planned(plan: EditPlan, project: VideoProject, extra: Record<string, unknown> = {}) {
     return {
       data: {
-        ...planView(plan, revision),
+        ...planView(plan, project),
         ...extra,
         next_step:
           plan.operations.length === 0
@@ -113,7 +157,7 @@ export const planningTools: ToolModule = (server, studio: Studio) => {
       plan.warnings.push("Some transcripts were made with keep_fillers false, so most fillers are missing from them. Re-run transcribe_audio with keep_fillers true.");
     }
     await store.savePlan(plan);
-    return planned(plan, project.revision);
+    return planned(plan, project);
   }
 
   async function createKeepSegmentsPlan(args: { project_id: string; reference_track_id?: string | undefined; transcript_id?: string | undefined; segment_ids?: string[] | undefined; keep_padding_seconds: number }) {
@@ -127,7 +171,7 @@ export const planningTools: ToolModule = (server, studio: Studio) => {
       paddingSeconds: args.keep_padding_seconds
     });
     await store.savePlan(plan);
-    return planned(plan, project.revision);
+    return planned(plan, project);
   }
 
   async function createSnapToBeatsPlan(
@@ -169,7 +213,7 @@ export const planningTools: ToolModule = (server, studio: Studio) => {
     const bpm = analysis.summary.bpm;
     return {
       data: {
-        ...planView(plan, project.revision),
+        ...planView(plan, project),
         beats: { analysis_id: analysis.id, asset_id: analysis.assetId, bpm, tempo_confidence: analysis.summary.tempoConfidence },
         ...(ran ? { analyses_run: [ran] } : {}),
         next_step:
@@ -178,6 +222,100 @@ export const planningTools: ToolModule = (server, studio: Studio) => {
             : "Each operation moves one cut (roll edit: the clips on both sides trim and extend; the duration does not change). Review, preview_edit_plan with render_preview, then apply_edit_plan."
       }
     };
+  }
+
+  /** Transcripts are optional for these strategies: they sharpen the result when present. */
+  const optionalTranscripts = (projectId: string) => store.listTranscripts(projectId, { latestPerAsset: true });
+
+  /** Run silence (audio) and scene (video) analyses missing for the reference track's assets. */
+  async function ensureAnalyses(projectId: string, referenceTrackId: string | undefined, kinds: ReadonlyArray<"silence" | "scenes">, noiseDb: number, signal: AbortSignal): Promise<string[]> {
+    const project = await store.load(projectId);
+    const track = pickReferenceTrack(project, referenceTrackId);
+    const have = await store.listAnalyses(projectId);
+    const ran: string[] = [];
+    for (const assetId of new Set(track.clips.filter((c) => c.enabled).map((c) => c.assetId))) {
+      const asset = project.assets.find((a) => a.id === assetId);
+      if (!asset || asset.status !== "online") continue;
+      for (const kind of kinds) {
+        if (have.some((a) => a.assetId === assetId && a.kind === kind)) continue;
+        if (kind === "silence" && !asset.media.hasAudio) continue;
+        if (kind === "scenes" && (!asset.media.hasVideo || asset.media.isStillImage)) continue;
+        const result = await runAnalysis(studio, projectId, assetId, kind, kind === "silence" ? { noise_db: noiseDb, min_duration: 0.2 } : {}, { signal });
+        ran.push(result.id);
+      }
+    }
+    return ran;
+  }
+
+  async function createJumpCutsPlan(
+    args: { project_id: string; reference_track_id?: string | undefined; min_pause_seconds: number; keep_pause_seconds: number; noise_db: number; analyze_missing: boolean },
+    signal: AbortSignal
+  ) {
+    const ran = args.analyze_missing ? await ensureAnalyses(args.project_id, args.reference_track_id, ["silence"], args.noise_db, signal) : [];
+    const project = await store.load(args.project_id);
+    const plan = planJumpCuts(project, await optionalTranscripts(args.project_id), await store.listAnalyses(args.project_id, { kind: "silence" }), {
+      ...(args.reference_track_id ? { referenceTrackId: args.reference_track_id } : {}),
+      minPauseSeconds: args.min_pause_seconds,
+      keepPauseSeconds: args.keep_pause_seconds
+    });
+    await store.savePlan(plan);
+    return planned(plan, project, ran.length ? { analyses_run: ran } : {});
+  }
+
+  async function createRepeatedTakesPlan(args: { project_id: string; reference_track_id?: string | undefined; similarity: number; min_words: number; lookahead: number; max_gap_seconds: number }) {
+    const project = await store.load(args.project_id);
+    const transcripts = await loadTranscripts(studio, args.project_id);
+    const plan = planRemoveRepeatedTakes(project, transcripts, {
+      ...(args.reference_track_id ? { referenceTrackId: args.reference_track_id } : {}),
+      similarity: args.similarity,
+      minWords: args.min_words,
+      lookahead: args.lookahead,
+      maxGapSeconds: args.max_gap_seconds
+    });
+    await store.savePlan(plan);
+    return planned(plan, project);
+  }
+
+  async function highlightsPlan(
+    args: { project_id: string; reference_track_id?: string | undefined; target_seconds?: number | undefined; keywords?: string[] | undefined; max_moment_seconds: number; moment_padding_seconds: number },
+    target: number
+  ) {
+    const project = await store.load(args.project_id);
+    const result = planHighlights(project, await optionalTranscripts(args.project_id), await store.listAnalyses(args.project_id), {
+      ...(args.reference_track_id ? { referenceTrackId: args.reference_track_id } : {}),
+      targetSeconds: target,
+      ...(args.keywords?.length ? { keywords: args.keywords } : {}),
+      maxMomentSeconds: args.max_moment_seconds,
+      paddingSeconds: args.moment_padding_seconds
+    });
+    await store.savePlan(result.plan);
+    return { project, ...result };
+  }
+
+  async function createHighlightsPlan(
+    args: {
+      project_id: string;
+      reference_track_id?: string | undefined;
+      target_seconds?: number | undefined;
+      keywords?: string[] | undefined;
+      max_moment_seconds: number;
+      moment_padding_seconds: number;
+      noise_db: number;
+      analyze_missing: boolean;
+    },
+    signal: AbortSignal
+  ) {
+    if (!args.target_seconds) throw new StudioError("invalid_input", "highlights needs target_seconds.", "For example target_seconds: 30 for a short.");
+    const ran = args.analyze_missing ? await ensureAnalyses(args.project_id, args.reference_track_id, ["silence", "scenes"], args.noise_db, signal) : [];
+    const { project, plan, moments } = await highlightsPlan(args, args.target_seconds);
+    const shown = moments.length > 60 ? [...moments].sort((a, b) => Number(b.selected) - Number(a.selected) || b.score - a.score).slice(0, 60).sort((a, b) => a.start - b.start) : moments;
+    return planned(plan, project, {
+      moments: shown.map(momentView),
+      ...(shown.length < moments.length ? { moments_note: `Showing ${shown.length} of ${moments.length} moments (all chosen ones first, then the best of the rest).` } : {}),
+      scoring:
+        "score = weighted mean of: 1 - silent share (measured), words per second (transcript), scene cuts per 10 s (measured), keyword hits (transcript); multiplied by 1 - 0.8 x share of black/frozen/blurry frames (measured). A ranking heuristic, not a judgement of what is interesting: check the chosen moments.",
+      ...(ran.length ? { analyses_run: ran } : {})
+    });
   }
 
   server.registerTool(
@@ -191,19 +329,27 @@ Strategies (cuts ripple all unlocked tracks so they stay in sync):
 - remove_words: cut words or phrases found in transcripts; default the hesitation fillers. Params: words, max_trailing_seconds, min_confidence. Needs transcribe_audio.
 - keep_segments: keep only the chosen transcript segments of the asset and cut the rest (select footage by what is said). Params: transcript_id, segment_ids, keep_padding_seconds.
 - snap_to_beats: move existing cuts on one track onto nearby music beats with roll edits (nothing is removed; the duration is unchanged). Params: music_asset_id or analysis_id, track_id, max_shift_seconds, every_nth_beat, min_strength.
-Each operation has timeline start/end, a reason, a confidence score, provenance (measured / heuristic / ai_interpretation) and its evidence. The plan records the project revision; it goes stale if the project changes.
-Planned strategies (not yet available): highlights, jump cuts, reframe to vertical.`,
+- jump_cuts: cut every pause between words (transcript word timings; silence analysis for untranscribed assets), keeping a short breath. Tighter than remove_silence. Params: min_pause_seconds, keep_pause_seconds.
+- remove_repeated_takes: when a sentence is said again shortly after (false start, retake), cut the earlier attempt and what was said between, keeping the last take. Params: similarity, min_words, lookahead, max_gap_seconds. Needs transcribe_audio.
+- highlights: score moments (sentences, shots or slices) and keep the best, in order, to reach target_seconds: a highlight reel or a short-form cut-down. Params: target_seconds, keywords, max_moment_seconds, moment_padding_seconds. Runs missing silence and scene analyses.
+Each operation has timeline start/end, a reason, a confidence score, provenance (measured / heuristic / ai_interpretation) and its evidence. The plan records the project revision; it goes stale if the project changes.`,
       inputSchema: z.strictObject({
-        strategy: z.enum(["remove_silence", "remove_words", "keep_segments", "snap_to_beats"]).default("remove_silence"),
+        strategy: z.enum(["remove_silence", "remove_words", "keep_segments", "snap_to_beats", "jump_cuts", "remove_repeated_takes", "highlights"]).default("remove_silence"),
         ...RemoveSilenceInput,
         ...RemoveWordsInput,
         ...KeepSegmentsInput,
-        ...SnapToBeatsInput
+        ...SnapToBeatsInput,
+        ...JumpCutsInput,
+        ...RepeatedTakesInput,
+        ...HighlightsInput
       }),
       annotations: EDIT
     },
     async (args, ctx) =>
       respond(() => {
+        if (args.strategy === "jump_cuts") return createJumpCutsPlan(args, ctx.mcpReq.signal);
+        if (args.strategy === "remove_repeated_takes") return createRepeatedTakesPlan(args);
+        if (args.strategy === "highlights") return createHighlightsPlan(args, ctx.mcpReq.signal);
         if (args.strategy === "remove_words") return createRemoveWordsPlan(args);
         if (args.strategy === "keep_segments") return createKeepSegmentsPlan(args);
         if (args.strategy === "snap_to_beats") return createSnapToBeatsPlan(args, ctx.mcpReq.signal);
@@ -246,6 +392,125 @@ Planned strategies (not yet available): highlights, jump cuts, reframe to vertic
   );
 
   server.registerTool(
+    "generate_highlights",
+    {
+      title: "Generate highlights / short cut-down (plan)",
+      description:
+        "Shortcut for create_edit_plan with strategy highlights: keep the best-scoring moments of the main footage, in order, to reach target_seconds (a highlight reel, or a short from a long recording). Returns the plan plus every moment's score and measured features so the choice can be checked. Nothing changes until apply_edit_plan (one undo reverts it). For a vertical short, also reframe (planned). Example: {project_id, target_seconds: 45, keywords: [\"pricing\", \"demo\"]}.",
+      inputSchema: z.strictObject({
+        project_id: ProjectId,
+        reference_track_id: RemoveSilenceInput.reference_track_id,
+        ...HighlightsInput,
+        target_seconds: z.number().min(1).max(3600).describe("Length to cut down to"),
+        noise_db: RemoveSilenceInput.noise_db,
+        analyze_missing: z.boolean().default(true).describe("Run missing silence and scene analyses first")
+      }),
+      annotations: EDIT
+    },
+    async (args, ctx) => respond(() => createHighlightsPlan(args, ctx.mcpReq.signal))
+  );
+
+  server.registerTool(
+    "generate_edit_alternatives",
+    {
+      title: "Generate alternative cut-downs (plans)",
+      description:
+        "Make several highlight plans of different lengths at once (e.g. 15, 30 and 60 s versions) and compare them. Each is a normal plan: preview_edit_plan any of them; to keep several, apply one, duplicate_project (the copy keeps that version), undo, and apply the next. Plans go stale once the project changes, so make all versions before applying. Example: {project_id, targets_seconds: [15, 30, 60], keywords: [\"launch\"]}.",
+      inputSchema: z.strictObject({
+        project_id: ProjectId,
+        reference_track_id: RemoveSilenceInput.reference_track_id,
+        targets_seconds: z.array(z.number().min(1).max(3600)).min(2).max(6).describe("One plan per target length"),
+        keywords: HighlightsInput.keywords,
+        max_moment_seconds: HighlightsInput.max_moment_seconds,
+        moment_padding_seconds: HighlightsInput.moment_padding_seconds,
+        noise_db: RemoveSilenceInput.noise_db,
+        analyze_missing: z.boolean().default(true)
+      }),
+      annotations: EDIT
+    },
+    async (args, ctx) =>
+      respond(async () => {
+        const ran = args.analyze_missing ? await ensureAnalyses(args.project_id, args.reference_track_id, ["silence", "scenes"], args.noise_db, ctx.mcpReq.signal) : [];
+        const versions = [];
+        for (const target of [...new Set(args.targets_seconds)].sort((a, b) => a - b)) {
+          const { plan, moments } = await highlightsPlan(args, target);
+          versions.push({
+            plan_id: plan.id,
+            target_seconds: target,
+            resulting_seconds: sec(plan.estimate.resultingDurationTicks),
+            moments_kept: moments.filter((m) => m.selected).length,
+            operations: plan.operations.length,
+            summary: plan.summary,
+            kept: moments.filter((m) => m.selected).slice(0, 20).map((m) => ({ start: sec(m.start), end: sec(m.end), score: m.score, ...(m.text ? { text: m.text.slice(0, 100) } : {}) }))
+          });
+        }
+        return {
+          data: {
+            versions,
+            ...(ran.length ? { analyses_run: ran } : {}),
+            next_step: "preview_edit_plan {plan_id, render_preview: true} to watch a version. To keep several: apply_edit_plan, duplicate_project, undo, then apply the next (undo restores the revision the plans were made for)."
+          }
+        };
+      })
+  );
+
+  server.registerTool(
+    "suggest_broll",
+    {
+      title: "Suggest B-roll placements",
+      description:
+        "Find long shots without a cut on the main track and suggest where cut-away footage (B-roll) would help, with imported assets ranked by words of their file name that are said nearby (a lexical match, not visual understanding). Changes nothing except optional markers; place footage with add_clip on an upper video track. Runs a missing scene analysis. Example: {project_id, min_shot_seconds: 8, add_markers: true}.",
+      inputSchema: z.strictObject({
+        project_id: ProjectId,
+        reference_track_id: RemoveSilenceInput.reference_track_id,
+        min_shot_seconds: z.number().min(2).max(600).default(8).describe("Shots at least this long get a suggestion (one per this many seconds)"),
+        cover_seconds: z.number().min(0.5).max(30).default(3).describe("Length of each suggested cut-away"),
+        max_suggestions: z.number().int().min(1).max(100).default(12),
+        add_markers: z.boolean().default(false).describe("Add a timeline marker at each suggestion"),
+        analyze_missing: z.boolean().default(true).describe("Run a missing scene analysis first")
+      }),
+      annotations: EDIT
+    },
+    async (args, ctx) =>
+      respond(async () => {
+        const ran = args.analyze_missing ? await ensureAnalyses(args.project_id, args.reference_track_id, ["scenes"], -35, ctx.mcpReq.signal) : [];
+        const project = await store.load(args.project_id);
+        const suggestions = suggestBroll(project, await optionalTranscripts(args.project_id), await store.listAnalyses(args.project_id), {
+          ...(args.reference_track_id ? { referenceTrackId: args.reference_track_id } : {}),
+          minShotSeconds: args.min_shot_seconds,
+          coverSeconds: args.cover_seconds,
+          maxSuggestions: args.max_suggestions
+        });
+        let markers = 0;
+        if (args.add_markers && suggestions.length) {
+          await store.mutate(args.project_id, `Add ${suggestions.length} B-roll markers`, (draft, tools) => {
+            for (const s of suggestions) {
+              addMarker(draft, tools.ctx, { at: s.start, label: "B-roll?", color: "purple", note: `${s.reason} Cover ${sec(s.end - s.start)} s.${s.candidates[0]?.matchedTerms.length ? ` Try ${s.candidates[0].name}.` : ""}`.slice(0, 2000) });
+              markers++;
+            }
+          });
+        }
+        return {
+          data: {
+            suggestions: suggestions.map((s) => ({
+              start: sec(s.start),
+              end: sec(s.end),
+              shot: { start: sec(s.shotStart), end: sec(s.shotEnd) },
+              reason: s.reason,
+              ...(s.text ? { said_here: s.text } : {}),
+              candidates: s.candidates.map((c) => ({ asset_id: c.assetId, name: c.name, matched_terms: c.matchedTerms, used_on_timeline: c.usedOnTimeline }))
+            })),
+            provenance: "heuristic",
+            ...(project.assets.some((a) => a.media.hasVideo && !project.tracks.some((t) => t.clips.some((c) => c.assetId === a.id))) ? {} : { note: "No unused video or image assets: import B-roll footage with import_media to get candidates." }),
+            ...(markers ? { markers_added: markers } : {}),
+            ...(ran.length ? { analyses_run: ran } : {}),
+            next_step: "add_clip {track_id of an upper video track, asset_id, start, duration} for each cut-away you want; keep the main track's audio."
+          }
+        };
+      })
+  );
+
+  server.registerTool(
     "preview_edit_plan",
     {
       title: "Preview edit plan",
@@ -264,7 +529,7 @@ Planned strategies (not yet available): highlights, jump cuts, reframe to vertic
       respond(async () => {
         const plan = await store.getPlan(project_id, plan_id);
         const project = await store.load(project_id);
-        const view = planView(plan, project.revision);
+        const view = planView(plan, project);
         if (!render_preview) return { data: view };
         if (view.stale) throw new StudioError("stale_plan", "The project changed since this plan was made.", "Create a new plan with create_edit_plan.");
         const checked = await preflightAssets(studio, project_id);
@@ -298,8 +563,8 @@ Planned strategies (not yet available): highlights, jump cuts, reframe to vertic
         const plan = await store.getPlan(project_id, plan_id);
         if (plan.status !== "proposed") throw new StudioError("conflict", `Plan ${plan_id} is ${plan.status}.`, "Create a new plan.");
         const out = await store.mutate(project_id, `Apply plan: ${plan.summary.slice(0, 80)}`, (draft, tools) => {
-          if (draft.revision !== plan.basedOnRevision) {
-            throw new StudioError("stale_plan", `The plan was made for revision ${plan.basedOnRevision}; the project is now at ${draft.revision}.`, "Create a new plan with create_edit_plan.");
+          if (!planIsCurrent(plan, draft)) {
+            throw new StudioError("stale_plan", `The plan was made for revision ${plan.basedOnRevision}; the project is now at ${draft.revision} with different content.`, "Create a new plan with create_edit_plan, or undo back to the state the plan was made for.");
           }
           return applyPlanOperations(draft, tools, plan, operation_ids);
         });

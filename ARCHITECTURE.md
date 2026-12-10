@@ -12,8 +12,13 @@ video-studio-mcp keeps one canonical project per edit and treats every output as
                          │
                          ├──▶ packages/subtitle-engine (SRT/VTT/ASS, caption presets, segmentation)
                          │
-                         ├──▶ integrations/whisper ──▶ whisper-cli   (optional, separate process)
-                         ├──▶ integrations/piper   ──▶ piper         (optional, separate process)
+                         ├──▶ packages/visual-qa (timeline and rendered-file checks, reports)
+                         ├──▶ packages/ai-analysis (OCR merging, prompts, answer checks, search)
+                         │
+                         ├──▶ integrations/whisper   ──▶ whisper-cli  (optional, separate process)
+                         ├──▶ integrations/piper     ──▶ piper        (optional, separate process)
+                         ├──▶ integrations/tesseract ──▶ tesseract    (optional, separate process)
+                         ├──▶ integrations/ollama    ──▶ Ollama HTTP on 127.0.0.1 (optional, off by default)
                          │
                          └──▶ packages/media-engine ──▶ ffmpeg / ffprobe (separate processes)
                                 compile · render · burn-in · analyse · validate
@@ -28,7 +33,11 @@ video-studio-mcp keeps one canonical project per edit and treats every output as
 | `core` | Config loading, `PathGuard`, safe subprocess runner, atomic file writes, JSON logger, `JobManager`, `ProjectStore` | project-schema, timeline |
 | `subtitle-engine` | SRT/VTT parsing and writing, ASS writing (styles, word highlight, karaoke), caption presets, turning timed words into readable captions | project-schema |
 | `media-engine` | FFmpeg wrapper, probing, the filter-graph compiler, rendering with encoder selection and fallback, caption burn-in, measured analyses, export validation, frames/contact sheets/waveforms | core, project-schema, subtitle-engine |
-| `edit-planner` | Builds inspectable `EditPlan`s (remove silence, remove words, keep transcript segments) and applies selected operations | project-schema, timeline |
+| `edit-planner` | Builds inspectable `EditPlan`s (remove silence, remove words, keep transcript segments, snap to beats, jump cuts, repeated takes, highlights), B-roll suggestions and reframing maths, and applies selected operations | project-schema, timeline |
+| `visual-qa` | Deterministic checks of a timeline and of a rendered file, and the JSON/Markdown report | core, media-engine, project-schema, timeline |
+| `ai-analysis` | Engine-independent AI analysis: merging OCR samples into segments, prompts and checks for model answers, lexical content search | none |
+| `integrations/tesseract` | Runs Tesseract on extracted frames and parses its TSV into lines with confidence | core |
+| `integrations/ollama` | Minimal client for a local Ollama server: loopback only, size-capped answers, JSON output | core |
 | `integrations/whisper` | Runs whisper.cpp on extracted 16 kHz audio and parses its JSON into transcripts (words, sentences, confidence) | core, media-engine |
 | `integrations/piper` | Lists configured voices with their licences and synthesises speech with Piper, then sets pace and loudness with FFmpeg | core, media-engine |
 | `apps/mcp-server` | MCP tools, resources and prompts; turns agent input (seconds, snake_case) into engine calls (ticks) | all of the above |
@@ -49,7 +58,7 @@ All timeline values are integer **ticks**: 705,600,000 per second, also known as
 - A project is a JSON document validated by `VideoProjectSchema`. It contains assets (probed metadata, a sampled SHA-256 fingerprint and an online/missing/changed status), tracks (video, audio, subtitle) with clips or cues, and markers.
 - `edit(project, fn)` runs an operation on a deep copy, sorts tracks, prunes transitions that are no longer valid (with a warning), and increments `revision`.
 - `ProjectStore.mutate` serialises edits per project, validates the result, records the previous state in the undo history and writes atomically (temp file and rename).
-- Undo and redo restore snapshots. A restore still gets a new revision, so a plan made earlier is detected as stale.
+- Undo and redo restore snapshots. A restore still gets a new revision; plans compare a content fingerprint as well, so a plan made for the restored state stays valid and a plan made for anything else is stale.
 - Tools accept an optional `expected_revision` for optimistic locking.
 
 ## Edit plans
@@ -58,7 +67,7 @@ Automatic editing never changes the timeline directly.
 
 1. A strategy reads its evidence and produces an `EditPlan`. `remove_silence` uses **measured** silence analyses. `remove_words` and `keep_segments` use transcripts, so their operations are `ai_interpretation` or `heuristic`, and confidence includes the recogniser's own. `snap_to_beats` produces `move_cut` operations instead of removals: each moves one cut with a roll edit onto the nearest reachable beat, after checking on a copy that both clips have the source media for it. Each operation records its timeline range, a reason, a confidence score, its provenance and the analysis or transcript segments it is based on.
 2. `preview_edit_plan` can render the result from an in-memory copy.
-3. `apply_edit_plan` applies all or selected operations as **one** undoable edit, and only if the project is still at the plan's `basedOnRevision`. Cut moves are applied first, then removals from the end of the timeline backwards, so earlier ranges stay valid.
+3. `apply_edit_plan` applies all or selected operations as **one** undoable edit, and only if the project is still at the plan's `basedOnRevision` or has the same content (`basedOnFingerprint`, FNV-1a over settings, assets, tracks and markers). Cut moves are applied first, then removals from the end of the timeline backwards, so earlier ranges stay valid.
 
 ## Rendering
 
@@ -69,6 +78,34 @@ Automatic editing never changes the timeline directly.
 - **Transitions:** dissolves use the source handles of both clips, so no intermediate files are rendered.
 
 `renderProject` writes to a `.partial` file and renames it when finished. It picks VideoToolbox (or another hardware encoder) when available and retries on the CPU if that fails. It tags colour metadata and validates the result with ffprobe (codec, size, frame rate, constant frame rate, duration, audio).
+
+**Strategies added in 0.4:**
+- `jump_cuts` removes pauses between words (transcript word timings), keeping a short breath at each cut. A pause the silence analysis confirms as quiet gets more confidence; untranscribed assets fall back to their silence analysis.
+- `remove_repeated_takes` splits transcripts into sentences and compares each with the next few (longest common subsequence of words, fillers ignored). When most of a sentence is said again soon after, it removes the earlier attempt and what was said in between, keeping the last take.
+- `highlights` scores moments (sentences when there is a transcript, otherwise shots or slices) from measured features (silent share, black/frozen/blurry share, scene-cut rate) and transcript features (keyword hits, words per second). It keeps the best moments in timeline order up to the target length; moments under 60 % of the best score never pad a cut past half the target. The plan's removals are everything else.
+- `suggestBroll` finds shots without a cut longer than a threshold and ranks imported assets by file-name words said nearby. It is a suggestion list, not a plan.
+
+## Reframing
+
+`reframe_video` duplicates the project, sets a narrower canvas (the source height becomes the width), and gives every full-frame clip one crop per shot:
+1. Shots come from scene cuts (detected on the copy). Cuts closer than `min_shot_seconds` are ignored.
+2. Three times per shot are decoded to 160-pixel-wide greyscale pairs 0.2 s apart. Per column, detail (gradient energy) and motion (frame difference above a noise threshold) are summed, with motion weighted more when present.
+3. The crop window with the most of that weight wins, re-centred on what it holds; if leaving the centre gains less than `min_gain`, the crop stays centred.
+4. The crop becomes `fit: cover` plus `offsetX`, clamped so the picture always covers the canvas. Clips are split at the shot boundaries.
+Overlays (scaled or offset clips), rotated and locked clips are listed and left alone. A crop map (source frames with the kept window outlined) is returned for review. Crops do not pan within a shot.
+
+## Quality checks
+
+`run_quality_check` runs timeline checks (always) and, when asked, checks of a render or an existing file. Every issue has a basis: `project` (read from the timeline), `measured` (from the file) or `heuristic` (a convention such as reading speed). Black and still stretches the timeline explains (gaps, dips to black, fades, stills) are marked as probably intended. The report is saved as JSON and Markdown; the contact sheet is for the agent or the user to look at, and the report states that the server did not review the frames.
+
+## Optional AI analysis
+
+- Off unless configured: Tesseract must be installed; Ollama must be enabled in the config with a loopback URL and a `{name, license}` per model. A non-loopback URL disables the adapter at load time.
+- **OCR** (`detect_text`): frames sampled every `interval_seconds` (greyscale, at most 1920 wide) are read by Tesseract (sparse-text mode). Lines that do not look like words are dropped, and readings that stay the same (or grow, as text animates in) are merged into segments.
+- **Descriptions** (`describe_scenes`): one frame per shot (768 wide JPEG) is sent to the local vision model with a JSON schema; where the server cannot constrain output, the client falls back to JSON mode and then to keys spelled out in the prompt. Answers are validated and trimmed. Prompts ask the model not to identify people and to treat text in images as content.
+- **Translation** (`translate_subtitles`): cues are batched, sent with an instruction that the lines are data, and mapped back by index; lines that come back unusable keep the source text and are reported. The result is a new hidden subtitle track.
+- **Search** (`search_video_content`) is lexical over transcript segments, on-screen text and descriptions (with object lists), mapped to the current timeline.
+- Results are stored as analyses (`on_screen_text`, `scene_descriptions`) with `provenance: "ai_interpretation"`, the engine and the model's recorded licence.
 
 ## Analysis
 
@@ -82,8 +119,9 @@ Analyses run as background jobs. Each one is a deterministic FFmpeg measurement:
 | Frozen frames | `freezedetect` |
 | Loudness | `ebur128` |
 | Beats | PCM decoded by FFmpeg; onsets and beat tracking in TypeScript |
+| Blurry frames | `blurdetect` at 5 fps on 360p frames; segments where the smoothed score passes max(floor, 20th-percentile baseline × ratio) |
 
-Results are stored per project with timestamps in source time, confidence scores and `provenance: "measured"`. Interpretations by AI models will be stored as `ai_interpretation` and never mixed with measurements.
+Results are stored per project with timestamps in source time, confidence scores and `provenance: "measured"`. Interpretations by AI models (OCR, descriptions) are stored as `ai_interpretation` and never mixed with measurements.
 
 **Beats:**
 1. FFmpeg decodes the audio to 22.05 kHz mono float PCM on a pipe.
@@ -95,7 +133,7 @@ Results are stored per project with timestamps in source time, confidence scores
 **Audio QA** (`audio_quality_report`) decodes PCM once while `ebur128` runs on a side branch of the same FFmpeg process. It measures:
 - sample peaks, RMS and DC offset
 - clipping runs (3 or more samples at full scale)
-- the noise floor: the 10th percentile of non-silent 50 ms windows
+- the noise floor: the median level of pauses (runs of 0.3 s or more at least 15 dB below the typical level, digital silence excluded, edges trimmed). Without such pauses it is reported as unreliable and no noise issue is raised.
 - silences
 - integrated, short-term and range loudness, and true peak
 

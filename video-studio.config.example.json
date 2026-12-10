@@ -34,6 +34,16 @@
     "piper": {
       "path": "piper",
       "voices": []
+    },
+    "tesseract": {
+      "path": "tesseract",
+      "languages": "eng"
+    },
+    "ollama": {
+      "enabled": false,
+      "url": "http://127.0.0.1:11434",
+      "visionModel": { "name": "qwen3.5:9b", "license": "Apache-2.0" },
+      "textModel": { "name": "qwen3:4b-instruct", "license": "Apache-2.0" }
     }
   }
 }

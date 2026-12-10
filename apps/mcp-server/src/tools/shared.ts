@@ -6,6 +6,7 @@ import {
   checkAssetStatus,
   detectBeats,
   detectBlackFrames,
+  detectBlurryFrames,
   detectFrozenFrames,
   detectScenes,
   detectSilence,
@@ -77,6 +78,8 @@ export interface AnalysisParams {
   picture_threshold?: number;
   min_bpm?: number;
   max_bpm?: number;
+  ratio?: number;
+  floor?: number;
 }
 
 export const ANALYSIS_DEFAULTS = {
@@ -85,7 +88,8 @@ export const ANALYSIS_DEFAULTS = {
   frozen_frames: { noise_db: -60, min_duration: 1 },
   scenes: { threshold: 10 },
   loudness: {},
-  beats: { min_bpm: 50, max_bpm: 220 }
+  beats: { min_bpm: 50, max_bpm: 220 },
+  blurry_frames: { ratio: 1.25, floor: 6, min_duration: 0.5 }
 } as const;
 
 /** Run one measured analysis on a project asset and store the result. */
@@ -131,10 +135,26 @@ export async function runAnalysis(
       if (!asset.media.hasAudio) throw new StudioError("unsupported", `"${asset.name}" has no audio to analyse.`);
       output = await detectBeats(ffmpeg, asset, { minBpm: params.min_bpm ?? ANALYSIS_DEFAULTS.beats.min_bpm, maxBpm: params.max_bpm ?? ANALYSIS_DEFAULTS.beats.max_bpm }, ctx);
       break;
+    case "blurry_frames":
+      if (!asset.media.hasVideo) throw new StudioError("unsupported", `"${asset.name}" has no video to analyse.`);
+      output = await detectBlurryFrames(
+        ffmpeg,
+        asset,
+        {
+          ratio: params.ratio ?? ANALYSIS_DEFAULTS.blurry_frames.ratio,
+          floor: params.floor ?? ANALYSIS_DEFAULTS.blurry_frames.floor,
+          minDurationSeconds: params.min_duration ?? ANALYSIS_DEFAULTS.blurry_frames.min_duration
+        },
+        ctx
+      );
+      break;
     case "loudness":
       if (!asset.media.hasAudio) throw new StudioError("unsupported", `"${asset.name}" has no audio to analyse.`);
       output = await measureLoudness(ffmpeg, asset, ctx);
       break;
+    case "on_screen_text":
+    case "scene_descriptions":
+      throw new StudioError("invalid_input", `${kind} comes from an optional AI engine, not a measurement.`, kind === "on_screen_text" ? "Use detect_text." : "Use describe_scenes.");
   }
   const result: AnalysisResult = {
     id: randomId("analysis"),

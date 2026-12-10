@@ -9,7 +9,7 @@ The agent works on a saved, editable project, not on files. It imports media, bu
 - **Frame-accurate:** time is stored as integer ticks (705,600,000 per second), so NTSC rates such as 29.97 stay exact.
 - **Honest capabilities:** effects that are not implemented are refused, never approximated. `list_capabilities` reports what this machine supports.
 
-> **Status: 0.3 ("Audio studio and colour").** The core editing, analysis, planning and export pipeline works end to end, with transcription, transcript-based editing, captions and narration (0.2), and now audio clean-up and QA reports, beat detection and cutting to music, colour analysis, correction, matching, scopes and before/after frames. AI vision and the visual studio are on the [roadmap](ROADMAP.md).
+> **Status: 0.4 ("Smarter editing").** The core editing, analysis, planning and export pipeline works end to end, with transcription, captions and narration (0.2) and the audio and colour studio (0.3). 0.4 adds quality checks with machine- and human-readable reports, blur detection, jump cuts, repeated-take removal, highlight and short-form cut-downs in several lengths, B-roll suggestions, reframing to vertical, and optional local AI analysis: OCR, scene descriptions, subtitle translation and content search. The visual studio is on the [roadmap](ROADMAP.md).
 
 ## Requirements
 
@@ -21,6 +21,8 @@ Optional, each enabling more tools (`list_capabilities` section `speech` shows w
 - **Burned-in captions:** an FFmpeg built with libass. Homebrew's plain `ffmpeg` lacks it; `brew install ffmpeg-full` has it (point `ffmpegPath`/`ffprobePath` at `/opt/homebrew/opt/ffmpeg-full/bin/`). Without it, captions still export as SRT, VTT and ASS.
 - **Transcription:** [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (`brew install whisper-cpp`) and a ggml model, e.g. `ggml-base.en.bin` or `ggml-small.bin`.
 - **Narration:** [Piper](https://github.com/OHF-Voice/piper1-gpl) (`pip install piper-tts`) and voice models (`.onnx` + `.onnx.json`). Check each voice's licence on its model card and record it in the config.
+- **On-screen text (OCR):** [Tesseract](https://github.com/tesseract-ocr/tesseract) (`brew install tesseract`, Apache-2.0).
+- **Scene descriptions and subtitle translation:** [Ollama](https://github.com/ollama/ollama) (MIT) running locally, with a vision model and a text model you choose. Off by default; turn it on in the config and record each model's licence. Model licences differ: Qwen3 models are Apache-2.0, Gemma models use the Gemma Terms of Use, which restrict some uses. Frames and text are only sent to a loopback address.
 
 ## Install and build
 
@@ -86,6 +88,9 @@ Environment variables override individual settings.
 | `engines.whisper.language` / `.threads` | | `auto` / `4` | Default spoken language and CPU threads |
 | `engines.piper.path` | `VIDEO_STUDIO_PIPER` | `piper` | Piper binary |
 | `engines.piper.voices` | | `[]` | `{ id, model, license, attribution?, language? }` per voice; the licence is recorded on every narration asset |
+| `engines.tesseract.path` / `.languages` | `VIDEO_STUDIO_TESSERACT` | `tesseract` / `eng` | OCR binary and languages (`eng+deu`) |
+| `engines.ollama.enabled` / `.url` | | `false` / `http://127.0.0.1:11434` | Local Ollama server; must be a loopback address or it stays off |
+| `engines.ollama.visionModel` / `.textModel` | | none | `{ name, license }` for `describe_scenes` and `translate_subtitles` |
 
 Relative paths in the config file are resolved from the config file's folder, and `~` means your home folder.
 
@@ -96,18 +101,20 @@ Relative paths in the config file are resolved from the config file's folder, an
 | Projects | `create_project` `list_projects` `open_project` `inspect_project` `get_project_status` `save_project` (snapshot) `restore_snapshot` `duplicate_project` `delete_project` `undo` `redo` |
 | Media | `import_media` `inspect_media` `list_assets` `relink_asset` `remove_asset` `generate_thumbnails` `extract_frames` `generate_contact_sheet` `generate_waveform` `extract_audio` |
 | Timeline | `get_timeline` `create_track` `update_track` `remove_track` `add_clip` `update_clip` `remove_clip` `split_clip` `trim_clip` (trim, ripple, roll, slip, slide) `move_clip` `ripple_delete` `set_clip_speed` `add_keyframe` `add_transition` `apply_effect` `update_effect` `remove_effect` `add_marker` `remove_marker` `update_subtitles` |
-| Analysis | `analyze_video` `detect_silence` `detect_scenes` `detect_black_frames` `detect_frozen_frames` `detect_beats` `analyze_audio` `get_analysis` |
+| Analysis | `analyze_video` `detect_silence` `detect_scenes` `detect_black_frames` `detect_frozen_frames` `detect_blurry_frames` `detect_beats` `analyze_audio` `get_analysis` |
+| AI analysis (optional) | `detect_text` (OCR) `describe_scenes` (local vision model) `search_video_content` `list_available_models` |
+| Quality | `run_quality_check` (timeline checks, optional render or file checks, contact sheet, JSON and Markdown report) |
 | Audio | `audio_quality_report` (asset, timeline mix or file) `enhance_audio` `apply_audio_ducking` `generate_waveform` `extract_audio` |
 | Colour | `analyze_colors` `apply_color_correction` (auto or manual) `match_color_grade` `apply_lut` `generate_color_scopes` `render_before_after` |
-| Automatic editing | `create_edit_plan` (remove_silence, remove_words, keep_segments, snap_to_beats) `remove_silence` `remove_fillers` `synchronize_to_music` `preview_edit_plan` `apply_edit_plan` `reject_edit_plan` `list_edit_plans` |
-| Speech and captions | `transcribe_audio` `get_transcript` `search_transcript` `generate_subtitles` `apply_caption_style` `remove_fillers` `list_voices` `generate_narration` `apply_audio_ducking` |
+| Automatic editing | `create_edit_plan` (remove_silence, remove_words, keep_segments, snap_to_beats, jump_cuts, remove_repeated_takes, highlights) `remove_silence` `remove_fillers` `synchronize_to_music` `generate_highlights` `generate_edit_alternatives` `suggest_broll` `reframe_video` `preview_edit_plan` `apply_edit_plan` `reject_edit_plan` `list_edit_plans` |
+| Speech and captions | `transcribe_audio` `get_transcript` `search_transcript` `generate_subtitles` `apply_caption_style` `translate_subtitles` (local model) `remove_fillers` `list_voices` `generate_narration` `apply_audio_ducking` |
 | Rendering | `render_frame` `render_segment` `render_video` `get_render_status` `cancel_render` `validate_export` `export_timeline` (JSON, SRT, VTT, ASS) |
 | System | `list_capabilities` `check_dependencies` `get_system_resources` `get_license_report` `get_diagnostics` |
 
 The server also offers:
 
 - **Resources:** projects, timelines, analysis results, transcripts, edit plans, the effect catalog, export presets and caption presets, under `video-studio://…`.
-- **Prompts:** `tighten_talking_head`, `rough_cut`, `caption_and_clean`, `narrate_outline`, `export_for_platform`, `quality_check`, `clean_up_audio`, `color_grade` and `cut_to_music`.
+- **Prompts:** `tighten_talking_head`, `rough_cut`, `caption_and_clean`, `narrate_outline`, `export_for_platform`, `quality_check`, `clean_up_audio`, `color_grade`, `cut_to_music` and `cut_down_recording`.
 
 **Captions:** presets `youtube`, `shorts`, `reels`, `tiktok`, `tutorial`, `documentary` and `product_demo`, scaled to the project size, with word highlighting or karaoke timing. Captions are built through the current edit and keep word timings, so later cuts keep them in sync. Transcripts are stored as `ai_interpretation`, never as measurements.
 
@@ -146,9 +153,13 @@ packages/timeline        Editing operations, undo/redo (pure functions, no I/O)
 packages/core            Config, path guard, safe subprocesses, jobs, project store
 packages/subtitle-engine Subtitle formats (SRT, VTT, ASS), caption presets, word-to-caption segmentation
 packages/media-engine    FFmpeg: probe, filter-graph compiler, render, burn-in, analysis, validation
-packages/edit-planner    Edit plans (remove silence, remove words, keep transcript segments, snap cuts to beats)
+packages/edit-planner    Edit plans (silence, words, transcript segments, beats, jump cuts, retakes, highlights), B-roll suggestions, reframing maths
+packages/visual-qa       Quality checks of timelines and rendered files, reports
+packages/ai-analysis     Engine-independent AI analysis: OCR merging, prompts and answer checks, content search
 integrations/whisper     whisper.cpp adapter (transcription)
 integrations/piper       Piper adapter (narration)
+integrations/tesseract   Tesseract adapter (OCR)
+integrations/ollama      Local Ollama client (loopback only)
 scripts/                 Fixture generator
 tests/                   Engine integration tests against real FFmpeg
 docs/                    Design notes (colour management)

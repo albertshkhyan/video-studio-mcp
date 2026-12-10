@@ -9,7 +9,7 @@ import { AssetId } from "./media.js";
 import { ProjectId } from "./project.js";
 import { ANALYSIS_DEFAULTS, type AnalysisParams, EDIT, READ_ONLY, type ToolModule, requireOnline, runAnalysis } from "./shared.js";
 
-const ALL_KINDS = ["silence", "black_frames", "scenes", "frozen_frames", "loudness", "beats"] as const;
+const ALL_KINDS = ["silence", "black_frames", "scenes", "frozen_frames", "loudness", "beats", "blurry_frames"] as const;
 /** What analyze_video runs when no list is given: beats only make sense for music. */
 const DEFAULT_KINDS = ["silence", "black_frames", "scenes", "frozen_frames", "loudness"] as const;
 const MAX_BEAT_MARKERS = 500;
@@ -53,7 +53,7 @@ export const analysisTools: ToolModule = (server, studio) => {
     "analyze_video",
     {
       title: "Analyse video",
-      description: `Run several measured analyses on one asset in a background job: silence, black_frames, scenes (shot cuts), frozen_frames, loudness (EBU R128), and on request beats (music tempo and beat times).
+      description: `Run several measured analyses on one asset in a background job: silence, black_frames, scenes (shot cuts), frozen_frames, loudness (EBU R128), and on request beats (music tempo and beat times) and blurry_frames.
 
 Results are deterministic FFmpeg measurements with timestamps in source seconds and confidence; they are stored with the project (get_analysis) and used by create_edit_plan. Waits up to wait_seconds; if still running, poll get_render_status with the job_id.
 Not available yet (planned, need optional local models): faces, objects, OCR, transcript, semantic search.`,
@@ -177,6 +177,24 @@ Results are measurements of the audio signal, but the beat grid is an estimate: 
         const record = await waitForJob(jobs, job.id, wait_seconds, ctx.mcpReq.signal);
         return { data: jobView(record) };
       })
+  );
+
+  server.registerTool(
+    "detect_blurry_frames",
+    {
+      title: "Detect blurry frames",
+      description: `Find out-of-focus or smeared stretches of a video asset (FFmpeg blurdetect on a 360p, 5 fps decode; higher score = blurrier). A stretch is flagged when it is clearly blurrier than the asset's own sharp parts (ratio) and above an absolute floor.
+Shallow depth of field, motion blur and plain backgrounds also raise the score: look at the flagged frames (extract_frames) before cutting them.`,
+      inputSchema: z.strictObject({
+        ...common,
+        ratio: z.number().min(1.05).max(3).default(ANALYSIS_DEFAULTS.blurry_frames.ratio).describe("How much blurrier than the asset's sharp baseline counts as blurry"),
+        floor: z.number().min(0).max(50).default(ANALYSIS_DEFAULTS.blurry_frames.floor).describe("Absolute score that must also be exceeded (about 5 is sharp at 360p)"),
+        min_duration: z.number().min(0.2).max(60).default(ANALYSIS_DEFAULTS.blurry_frames.min_duration).describe("Shortest stretch to report (seconds)")
+      }),
+      annotations: EDIT
+    },
+    async ({ project_id, asset_id, ratio, floor, min_duration, wait_seconds }, ctx) =>
+      respond(() => submit(project_id, asset_id, ["blurry_frames"], { blurry_frames: { ratio, floor, min_duration } }, wait_seconds, ctx.mcpReq.signal))
   );
 
   server.registerTool(

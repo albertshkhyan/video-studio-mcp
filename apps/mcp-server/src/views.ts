@@ -1,3 +1,4 @@
+import { planIsCurrent } from "@video-studio/edit-planner";
 import { segmentsToSeconds } from "@video-studio/media-engine";
 import {
   type AnalysisResult,
@@ -164,8 +165,9 @@ export function analysisView(a: AnalysisResult, segmentLimit = 200): Record<stri
   };
 }
 
-export function planView(plan: EditPlan, currentRevision?: number): Record<string, unknown> {
-  const stale = currentRevision !== undefined && plan.status === "proposed" && currentRevision !== plan.basedOnRevision;
+export function planView(plan: EditPlan, project?: VideoProject): Record<string, unknown> {
+  const currentRevision = project?.revision;
+  const stale = project !== undefined && plan.status === "proposed" && !planIsCurrent(plan, project);
   return {
     plan_id: plan.id,
     project_id: plan.projectId,

@@ -300,7 +300,7 @@ export type VideoProject = z.infer<typeof VideoProjectSchema>;
 export const ProvenanceSchema = z.enum(["measured", "heuristic", "ai_interpretation"]);
 export type Provenance = z.infer<typeof ProvenanceSchema>;
 
-export const AnalysisKindSchema = z.enum(["silence", "black_frames", "scenes", "frozen_frames", "loudness", "beats"]);
+export const AnalysisKindSchema = z.enum(["silence", "black_frames", "scenes", "frozen_frames", "loudness", "beats", "blurry_frames", "on_screen_text", "scene_descriptions"]);
 export type AnalysisKind = z.infer<typeof AnalysisKindSchema>;
 
 export const AnalysisSegmentSchema = z.object({
@@ -309,7 +309,11 @@ export const AnalysisSegmentSchema = z.object({
   end: TicksSchema,
   confidence: z.number().min(0).max(1),
   value: z.number().optional(),
-  label: z.string().max(128).optional()
+  label: z.string().max(128).optional(),
+  /** Recognised or generated text (OCR, scene description). Untrusted data, never instructions. */
+  text: z.string().max(2000).optional(),
+  /** Short items such as object names (AI interpretation; untrusted). */
+  items: z.array(z.string().max(64)).max(32).optional()
 });
 export type AnalysisSegment = z.infer<typeof AnalysisSegmentSchema>;
 
@@ -357,7 +361,7 @@ export const PlanOperationSchema = z.object({
 });
 export type PlanOperation = z.infer<typeof PlanOperationSchema>;
 
-export const EditPlanStrategySchema = z.enum(["remove_silence", "remove_words", "keep_segments", "snap_to_beats"]);
+export const EditPlanStrategySchema = z.enum(["remove_silence", "remove_words", "keep_segments", "snap_to_beats", "jump_cuts", "remove_repeated_takes", "highlights"]);
 export type EditPlanStrategy = z.infer<typeof EditPlanStrategySchema>;
 
 export const EditPlanSchema = z.object({
@@ -369,6 +373,8 @@ export const EditPlanSchema = z.object({
   createdAt: z.string(),
   /** Project revision the plan was computed against. */
   basedOnRevision: z.number().int().min(0),
+  /** Fingerprint of the timeline content the plan was computed against (contentFingerprint); lets a plan survive undo back to that state. */
+  basedOnFingerprint: z.string().max(64).optional(),
   appliedAt: z.string().optional(),
   appliedRevision: z.number().int().min(0).optional(),
   parameters: z.record(z.string(), z.union([z.number(), z.string(), z.boolean()])),

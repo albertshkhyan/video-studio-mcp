@@ -238,7 +238,7 @@ Next steps: import_media, then create_track and add_clip.`,
           data: {
             project_id,
             plans: plans.map((p) => {
-              const v = planView(p, project.revision);
+              const v = planView(p, project);
               return { plan_id: v.plan_id, strategy: v.strategy, status: v.status, stale: v.stale, summary: v.summary, estimate: v.estimate, operations: p.operations.length };
             })
           }
