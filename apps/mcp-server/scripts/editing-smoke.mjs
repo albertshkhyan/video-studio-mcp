@@ -2,11 +2,15 @@
  * End-to-end check of milestone 0.4 ("Smarter editing"): quality checks, blur
  * detection, the new plan strategies, reframing and the optional AI adapters.
  *
+ * The transcript-based strategies (repeated takes, keyword highlights, B-roll
+ * matching) also run when whisper-cli, a ggml model and macOS `say` exist.
+ *
  *   npm run build && npm run fixtures && npm run smoke:editing [-- --keep]
  */
 import { strict as assert } from "node:assert";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport, getDefaultEnvironment } from "@modelcontextprotocol/client/stdio";
@@ -21,6 +25,26 @@ for (const f of ["talk.mp4", "broll.mp4", "soft.mp4", "cast.mp4", "beat.wav"]) {
 }
 const work = realpathSync(mkdtempSync(path.join(tmpdir(), "vs-edit-smoke-")));
 const keep = process.argv.includes("--keep");
+const has = (cmd) => {
+  try {
+    execFileSync("/usr/bin/which", [cmd], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+};
+let localConfig = {};
+try {
+  localConfig = JSON.parse(readFileSync(path.join(root, "video-studio.config.json"), "utf8"));
+} catch {
+  // optional
+}
+const expand = (p) => (p?.startsWith("~/") ? path.join(homedir(), p.slice(2)) : p);
+const whisperModel = expand(process.env.VIDEO_STUDIO_WHISPER_MODEL ?? localConfig.engines?.whisper?.model);
+const speech = !!whisperModel && existsSync(whisperModel) && has("whisper-cli") && has("say");
+const ffmpegBin = process.env.VIDEO_STUDIO_FFMPEG ?? (existsSync("/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg") ? "/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg" : "ffmpeg");
+// B-roll whose file name says what it shows.
+copyFileSync(path.join(fixtures, "soft.mp4"), path.join(work, "pricing-chart.mp4"));
 
 const client = new Client({ name: "video-studio-editing-smoke", version: "1.0.0" });
 await client.connect(
@@ -115,6 +139,86 @@ try {
   assert.ok(!fileQa.issues.some((i) => i.check === "export_validation"), JSON.stringify(fileQa.issues.map((i) => i.message)));
   assert.ok(!fileQa.issues.some((i) => i.check === "audio_noise"), "a continuous tone is not background noise");
   await call("run_quality_check", { project_id: P, file_path: "/etc/hosts" }, { expectError: true, match: /outside the allowed folders/ });
+
+  // --- Plan strategies without a transcript: talk.mp4 (silent 2-4 s and 6-7.5 s, black 3-4 s) then broll.mp4
+  const P2 = (await call("create_project", { name: "Planning smoke", width: 1280, height: 720, frame_rate: 30 })).data.project_id;
+  const imp2 = await call("import_media", { project_id: P2, paths: [path.join(fixtures, "talk.mp4"), path.join(fixtures, "broll.mp4"), path.join(work, "pricing-chart.mp4")] });
+  const B = Object.fromEntries(imp2.data.imported.map((a) => [a.name.split(".")[0], a.asset_id]));
+  const W1 = (await call("create_track", { project_id: P2, kind: "video", name: "V1" })).data.track.track_id;
+  await call("add_clip", { project_id: P2, track_id: W1, asset_id: B.talk, start: 0 });
+  await call("add_clip", { project_id: P2, track_id: W1, asset_id: B.broll, start: 8 });
+
+  const jc = (await call("create_edit_plan", { project_id: P2, strategy: "jump_cuts", min_pause_seconds: 0.5, keep_pause_seconds: 0.2 })).data;
+  assert.equal(jc.strategy, "jump_cuts");
+  assert.ok(jc.analyses_run?.length >= 1, "silence analysed on demand");
+  const jcRanges = jc.operations.map((o) => [o.start, o.end]);
+  assert.ok(jcRanges.some(([a, b]) => Math.abs(a - 2.1) < 0.1 && Math.abs(b - 3.9) < 0.1) && jcRanges.some(([a, b]) => Math.abs(a - 6.1) < 0.1 && Math.abs(b - 7.4) < 0.1), JSON.stringify(jcRanges));
+  assert.ok(jc.operations.every((o) => o.provenance === "heuristic"));
+
+  const hl = (await call("generate_highlights", { project_id: P2, target_seconds: 6, moment_padding_seconds: 0 })).data;
+  assert.equal(hl.strategy, "highlights");
+  assert.ok(hl.estimate.resulting_duration_seconds <= 6.3 && hl.estimate.resulting_duration_seconds >= 3, JSON.stringify(hl.estimate));
+  const chosen = hl.moments.filter((m) => m.selected);
+  assert.ok(chosen.length >= 1 && chosen.every((m) => (m.features.silence ?? 0) < 0.5), JSON.stringify(hl.moments));
+  assert.ok(hl.moments.some((m) => m.source === "scene"), "moments follow the scene analysis");
+  const hlPreview = await call("preview_edit_plan", { project_id: P2, plan_id: hl.plan_id, render_preview: true, wait_seconds: 55 });
+  assert.equal(hlPreview.data.preview.status, "succeeded", hlPreview.text.slice(0, 800));
+  assert.ok(Math.abs(hlPreview.data.preview.resulting_duration_seconds - hl.estimate.resulting_duration_seconds) < 0.05);
+
+  const alts = (await call("generate_edit_alternatives", { project_id: P2, targets_seconds: [8, 4] })).data.versions;
+  assert.deepEqual(alts.map((v) => v.target_seconds), [4, 8]);
+  assert.ok(alts.every((v) => v.resulting_seconds <= v.target_seconds * 1.05 + 0.4), JSON.stringify(alts));
+  assert.ok(alts[0].resulting_seconds < alts[1].resulting_seconds);
+
+  // Apply one plan and undo it: plans are ordinary undoable edits.
+  const applied = (await call("apply_edit_plan", { project_id: P2, plan_id: hl.plan_id })).data;
+  assert.ok(Math.abs(applied.duration_seconds - hl.estimate.resulting_duration_seconds) < 0.05, JSON.stringify(applied));
+  await call("undo", { project_id: P2 });
+  // Undo returns to the content the other plans were made for, so they are not stale.
+  const alt = (await call("apply_edit_plan", { project_id: P2, plan_id: alts[0].plan_id })).data;
+  assert.ok(Math.abs(alt.duration_seconds - alts[0].resulting_seconds) < 0.05, JSON.stringify(alt));
+  await call("undo", { project_id: P2 });
+
+  const br = (await call("suggest_broll", { project_id: P2, min_shot_seconds: 3.5, cover_seconds: 2, add_markers: true })).data;
+  assert.ok(br.suggestions.some((x) => x.shot.start >= 3.9 && x.shot.end <= 8.1), JSON.stringify(br.suggestions));
+  assert.equal(br.markers_added, br.suggestions.length);
+  assert.ok(br.suggestions[0].candidates.some((c) => c.asset_id === B["pricing-chart"]));
+
+
+  // --- Transcript-based strategies (optional engines)
+  if (speech) {
+    const media = path.join(work, "speech");
+    execFileSync("mkdir", [media]);
+    const script =
+      "So today we are going to. [[slnc 900]] Sorry, let me start again. [[slnc 400]] So today we are going to talk about pricing. [[slnc 1500]] Pricing has three simple tiers. [[slnc 300]] Thanks for watching.";
+    execFileSync("say", ["-o", path.join(media, "take.aiff"), script]);
+    execFileSync(ffmpegBin, ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-i", path.join(media, "take.aiff"), "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", path.join(media, "take.mp4")]);
+    const P3 = (await call("create_project", { name: "Takes smoke", width: 1280, height: 720, frame_rate: 30 })).data.project_id;
+    const imp3 = (await call("import_media", { project_id: P3, paths: [path.join(media, "take.mp4"), path.join(work, "pricing-chart.mp4")] })).data.imported;
+    const T1 = (await call("create_track", { project_id: P3, kind: "video", name: "V1" })).data.track.track_id;
+    await call("add_clip", { project_id: P3, track_id: T1, asset_id: imp3[0].asset_id, start: 0 });
+    let tr = await call("transcribe_audio", { project_id: P3, asset_id: imp3[0].asset_id, wait_seconds: 55 });
+    while (tr.data.status === "queued" || tr.data.status === "running") tr = await call("get_render_status", { job_id: tr.data.job_id, wait_seconds: 30 });
+    assert.equal(tr.data.status, "succeeded", tr.text);
+    console.error(`   transcript: ${tr.data.result.preview}`);
+
+    const takes = (await call("create_edit_plan", { project_id: P3, strategy: "remove_repeated_takes" })).data;
+    assert.ok(takes.operations.length >= 1, JSON.stringify(takes));
+    const op = takes.operations[0];
+    assert.ok(op.start < 0.5 && op.provenance === "ai_interpretation", JSON.stringify(op));
+    assert.ok(op.evidence.some((e) => /^\[kept\] So,? today/i.test(e.text ?? "")), JSON.stringify(op.evidence));
+    console.error(`   repeated take: ${op.start}-${op.end} s: ${op.reason}`);
+
+    const jcw = (await call("create_edit_plan", { project_id: P3, strategy: "jump_cuts", min_pause_seconds: 0.6 })).data;
+    assert.ok(jcw.operations.some((o) => o.provenance === "ai_interpretation" && o.end - o.start > 1), JSON.stringify(jcw.operations));
+
+    const kw = (await call("generate_highlights", { project_id: P3, target_seconds: 4, keywords: ["pricing"] })).data;
+    const kept = kw.moments.filter((m) => m.selected);
+    assert.ok(kept.length >= 1 && kept.every((m) => /pricing/i.test(m.text ?? "")), JSON.stringify(kw.moments));
+
+    const brw = (await call("suggest_broll", { project_id: P3, min_shot_seconds: 4, cover_seconds: 2 })).data;
+    assert.ok(brw.suggestions.some((x) => x.candidates[0]?.matched_terms.includes("pricing")), JSON.stringify(brw.suggestions));
+  } else console.error("   (transcript-based strategies skipped: whisper-cli, a model or `say` missing)");
 
   console.error(`\nEditing smoke test passed (${step} tool calls). Work dir: ${work}`);
 } finally {

@@ -7,10 +7,10 @@ import {
   type Transcript,
   type TranscriptWord,
   type VideoProject,
-  TICKS_PER_SECOND,
-  snapToFrame
+  TICKS_PER_SECOND
 } from "@video-studio/project-schema";
-import { type EditContext, defaultContext, projectDuration, sourceRangeToTimeline } from "@video-studio/timeline";
+import { type EditContext, defaultContext, projectDuration, contentFingerprint } from "@video-studio/timeline";
+import { type PlanDraft, sourceSpans, transcriptReferenceTrack } from "./common.js";
 import { PlanError } from "./errors.js";
 
 /** Hesitations that carry no meaning. "like", "you know" and "I mean" are left out on purpose: they often do. */
@@ -22,23 +22,14 @@ export const normalizeWord = (w: string): string =>
     .replace(/[“”"«»]/g, "")
     .replace(/^[^\p{L}\p{N}']+|[^\p{L}\p{N}']+$/gu, "");
 
-interface Draft {
-  start: Ticks;
-  end: Ticks;
-  reason: string;
-  confidence: number;
-  provenance: PlanOperation["provenance"];
-  evidence: PlanOperation["evidence"];
-}
-
 /** Merge, number and summarise operations into a plan (shared by all strategies). */
 export function assemblePlan(
   project: VideoProject,
-  input: { strategy: EditPlanStrategy; reference: Track; drafts: Draft[]; parameters: EditPlan["parameters"]; warnings: string[]; describe: (count: number, removedSeconds: number, percent: string) => string },
+  input: { strategy: EditPlanStrategy; reference: Track; drafts: PlanDraft[]; parameters: EditPlan["parameters"]; warnings: string[]; describe: (count: number, removedSeconds: number, percent: string) => string },
   ctx: EditContext = defaultContext
 ): EditPlan {
   const sorted = [...input.drafts].filter((d) => d.end > d.start).sort((a, b) => a.start - b.start);
-  const merged: Draft[] = [];
+  const merged: PlanDraft[] = [];
   for (const d of sorted) {
     const last = merged[merged.length - 1];
     if (last && d.start <= last.end) {
@@ -74,31 +65,13 @@ export function assemblePlan(
     status: "proposed",
     createdAt: ctx.now(),
     basedOnRevision: project.revision,
+    basedOnFingerprint: contentFingerprint(project),
     parameters: input.parameters,
     summary: input.describe(operations.length, removed / TICKS_PER_SECOND, percent),
     operations,
     estimate: { originalDurationTicks: original, resultingDurationTicks: Math.max(0, original - removed), removedTicks: removed },
     warnings
   };
-}
-
-function referenceTrack(project: VideoProject, transcripts: readonly Transcript[], id?: string): Track {
-  if (id) {
-    const t = project.tracks.find((x) => x.id === id);
-    if (!t) throw new PlanError(`Track ${id} not found.`, "Call get_timeline for track ids.");
-    return t;
-  }
-  const assets = new Set(transcripts.map((t) => t.assetId));
-  const t = project.tracks.find((x) => x.kind !== "subtitle" && !x.locked && x.clips.some((c) => c.enabled && assets.has(c.assetId)));
-  if (!t) throw new PlanError("No unlocked track shows a transcribed asset.", "Transcribe the main dialogue asset with transcribe_audio, or pass reference_track_id.");
-  return t;
-}
-
-function toTimeline(project: VideoProject, track: Track, assetId: string, from: Ticks, to: Ticks): Array<{ start: Ticks; end: Ticks }> {
-  const rate = project.settings.frameRate;
-  return sourceRangeToTimeline(project, assetId, from, to, { trackIds: [track.id] })
-    .map((s) => ({ start: snapToFrame(s.start, rate, "round"), end: snapToFrame(s.end, rate, "round") }))
-    .filter((s) => s.end > s.start);
 }
 
 export interface RemoveWordsParams {
@@ -117,14 +90,14 @@ export interface RemoveWordsParams {
  * confidence includes the recogniser's own.
  */
 export function planRemoveWords(project: VideoProject, transcripts: readonly Transcript[], params: RemoveWordsParams, ctx: EditContext = defaultContext): EditPlan {
-  const track = referenceTrack(project, transcripts, params.referenceTrackId);
+  const track = transcriptReferenceTrack(project, transcripts, params.referenceTrackId);
   const phrases = (params.words?.length ? params.words : DEFAULT_FILLERS)
     .map((p) => p.split(/\s+/).map(normalizeWord).filter(Boolean))
     .filter((p) => p.length > 0)
     .sort((a, b) => b.length - a.length);
   if (phrases.length === 0) throw new PlanError("No words to look for.", "Pass words such as [\"um\", \"uh\"] or leave it empty for the default fillers.");
   const trailing = Math.round(params.maxTrailingSeconds * TICKS_PER_SECOND);
-  const drafts: Draft[] = [];
+  const drafts: PlanDraft[] = [];
   const warnings: string[] = ["Word timings come from speech recognition and can be off by about 0.1 s. Preview the plan (render_preview) before applying."];
   const onTrack = new Set(track.clips.map((c) => c.assetId));
   let skippedLow = 0;
@@ -147,7 +120,7 @@ export function planRemoveWords(project: VideoProject, transcripts: readonly Tra
       const srcStart = words[i]!.start;
       const srcEnd = next ? Math.min(next.start, words[last]!.end + trailing) : words[last]!.end;
       const text = hit.map((w) => w.text).join(" ");
-      for (const span of toTimeline(project, track, transcript.assetId, srcStart, Math.max(srcEnd, words[last]!.end))) {
+      for (const span of sourceSpans(project, track, transcript.assetId, srcStart, Math.max(srcEnd, words[last]!.end))) {
         drafts.push({
           ...span,
           reason: `"${text.slice(0, 80)}" (transcribed, recogniser confidence ${(confidence * 100).toFixed(0)}%).`,
@@ -188,7 +161,7 @@ export interface KeepSegmentsParams {
  * asset and cut the rest of its clips on the reference track.
  */
 export function planKeepSegments(project: VideoProject, transcript: Transcript, params: KeepSegmentsParams, ctx: EditContext = defaultContext): EditPlan {
-  const track = referenceTrack(project, [transcript], params.referenceTrackId);
+  const track = transcriptReferenceTrack(project, [transcript], params.referenceTrackId);
   const byId = new Map(transcript.segments.map((s) => [s.id, s]));
   const unknown = params.segmentIds.filter((id) => !byId.has(id));
   if (unknown.length) throw new PlanError(`Unknown segment id(s): ${unknown.slice(0, 5).join(", ")}.`, "Use segment ids from get_transcript.");
@@ -205,7 +178,7 @@ export function planKeepSegments(project: VideoProject, transcript: Transcript, 
       return acc;
     }, []);
 
-  const drafts: Draft[] = [];
+  const drafts: PlanDraft[] = [];
   const warnings: string[] = [];
   const clips = track.clips.filter((c) => c.enabled && c.assetId === transcript.assetId);
   if (clips.length === 0) throw new PlanError(`No clip on track "${track.name}" shows the transcribed asset.`);
@@ -223,7 +196,7 @@ export function planKeepSegments(project: VideoProject, transcript: Transcript, 
     }
     if (cursor < srcOut) cut.push({ start: cursor, end: srcOut });
     for (const c of cut) {
-      for (const span of toTimeline(project, track, transcript.assetId, c.start, c.end)) {
+      for (const span of sourceSpans(project, track, transcript.assetId, c.start, c.end)) {
         if (span.start < clip.start || span.end > clip.start + clip.duration) continue;
         drafts.push({
           ...span,

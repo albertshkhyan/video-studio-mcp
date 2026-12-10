@@ -93,6 +93,23 @@ export function projectDuration(project: VideoProject): Ticks {
   return end;
 }
 
+/**
+ * Fingerprint of what a project contains (settings, assets, tracks, markers),
+ * ignoring revision and timestamps: two states with equal fingerprints edit
+ * identically. FNV-1a over the JSON; for change detection, not security.
+ */
+export function contentFingerprint(project: VideoProject): string {
+  const text = JSON.stringify([project.settings, project.assets, project.tracks, project.markers]);
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193 ^ text.length;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ c, 0x5bd1e995);
+  }
+  return `fnv1a-${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
 export function sortTrack(track: Track): void {
   track.clips.sort((a, b) => a.start - b.start);
   track.cues.sort((a, b) => a.start - b.start);

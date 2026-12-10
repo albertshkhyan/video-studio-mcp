@@ -1,5 +1,5 @@
 import { type AnalysisResult, type EditPlan, type PlanOperation, type Ticks, type Track, type VideoProject, TICKS_PER_SECOND, snapToFrame } from "@video-studio/project-schema";
-import { type EditContext, clipEnd, defaultContext, edit, nextAdjacent, projectDuration, rollEdit, sourceRangeToTimeline } from "@video-studio/timeline";
+import { type EditContext, clipEnd, defaultContext, edit, nextAdjacent, projectDuration, rollEdit, sourceRangeToTimeline, contentFingerprint } from "@video-studio/timeline";
 import { PlanError } from "./errors.js";
 
 export interface SnapToBeatsParams {
@@ -127,6 +127,7 @@ export function planSnapToBeats(project: VideoProject, analysis: AnalysisResult,
     status: "proposed",
     createdAt: ctx.now(),
     basedOnRevision: project.revision,
+    basedOnFingerprint: contentFingerprint(project),
     parameters: { trackId: track.id, analysisId: analysis.id, maxShiftSeconds: params.maxShiftSeconds, everyNthBeat: params.everyNthBeat, minStrength: params.minStrength },
     summary:
       cuts === 0

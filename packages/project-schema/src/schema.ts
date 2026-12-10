@@ -357,7 +357,7 @@ export const PlanOperationSchema = z.object({
 });
 export type PlanOperation = z.infer<typeof PlanOperationSchema>;
 
-export const EditPlanStrategySchema = z.enum(["remove_silence", "remove_words", "keep_segments", "snap_to_beats"]);
+export const EditPlanStrategySchema = z.enum(["remove_silence", "remove_words", "keep_segments", "snap_to_beats", "jump_cuts", "remove_repeated_takes", "highlights"]);
 export type EditPlanStrategy = z.infer<typeof EditPlanStrategySchema>;
 
 export const EditPlanSchema = z.object({
@@ -369,6 +369,8 @@ export const EditPlanSchema = z.object({
   createdAt: z.string(),
   /** Project revision the plan was computed against. */
   basedOnRevision: z.number().int().min(0),
+  /** Fingerprint of the timeline content the plan was computed against (contentFingerprint); lets a plan survive undo back to that state. */
+  basedOnFingerprint: z.string().max(64).optional(),
   appliedAt: z.string().optional(),
   appliedRevision: z.number().int().min(0).optional(),
   parameters: z.record(z.string(), z.union([z.number(), z.string(), z.boolean()])),

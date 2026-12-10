@@ -3,19 +3,21 @@ import {
   type EditPlan,
   type PlanOperation,
   type Ticks,
-  type Track,
   type VideoProject,
   TICKS_PER_SECOND,
   invert,
   scaleTicks,
   snapToFrame
 } from "@video-studio/project-schema";
-import { type EditContext, type EditTools, clipEnd, defaultContext, projectDuration, rippleDelete, rollEdit, sourceOut } from "@video-studio/timeline";
+import { type EditContext, type EditTools, clipEnd, defaultContext, projectDuration, rippleDelete, rollEdit, sourceOut, contentFingerprint } from "@video-studio/timeline";
+import { pickReferenceTrack } from "./common.js";
 import { PlanError } from "./errors.js";
 
 export { PlanError } from "./errors.js";
 export * from "./transcript.js";
 export * from "./beats.js";
+export * from "./selection.js";
+export { latestAnalysis, pickReferenceTrack, sourceSpans, transcriptReferenceTrack } from "./common.js";
 
 export interface RemoveSilenceParams {
   /** Track whose audio decides what is silent. Defaults to the first unlocked track with audible clips. */
@@ -26,18 +28,6 @@ export interface RemoveSilenceParams {
   paddingSeconds: number;
 }
 
-
-function pickReferenceTrack(project: VideoProject, id?: string): Track {
-  if (id) {
-    const track = project.tracks.find((t) => t.id === id);
-    if (!track) throw new PlanError(`Track ${id} not found.`, "Call get_timeline for track ids.");
-    return track;
-  }
-  const assets = new Map(project.assets.map((a) => [a.id, a]));
-  const track = project.tracks.find((t) => t.kind !== "subtitle" && !t.locked && !t.muted && t.clips.some((c) => c.audioEnabled && assets.get(c.assetId)?.media.hasAudio));
-  if (!track) throw new PlanError("No unlocked track has clips with audio.", "Add a clip with audio, or pass reference_track_id.");
-  return track;
-}
 
 /** Assets on the reference track that still need a silence analysis. */
 export function assetsNeedingSilenceAnalysis(project: VideoProject, analyses: readonly AnalysisResult[], referenceTrackId?: string): string[] {
@@ -137,6 +127,7 @@ export function planRemoveSilence(
     status: "proposed",
     createdAt: ctx.now(),
     basedOnRevision: project.revision,
+    basedOnFingerprint: contentFingerprint(project),
     parameters: {
       referenceTrackId: track.id,
       minRemoveSeconds: params.minRemoveSeconds,
@@ -150,6 +141,14 @@ export function planRemoveSilence(
     estimate: { originalDurationTicks: original, resultingDurationTicks: Math.max(0, original - removed), removedTicks: removed },
     warnings
   };
+}
+
+/**
+ * Whether a plan still describes the project: same revision, or the same
+ * content (for example after undoing back to the state it was made for).
+ */
+export function planIsCurrent(plan: EditPlan, project: VideoProject): boolean {
+  return project.revision === plan.basedOnRevision || (plan.basedOnFingerprint !== undefined && plan.basedOnFingerprint === contentFingerprint(project));
 }
 
 /**

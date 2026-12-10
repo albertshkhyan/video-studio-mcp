@@ -26,7 +26,7 @@ const PLANNED = [
   { feature: "Subtitle translation, speaker diarization", engine: "optional adapters", status: "planned" },
   { feature: "Narration sync to scenes, script import from files", engine: "Piper + edit planner", status: "planned" },
   { feature: "Face / object detection, OCR, semantic search, summaries", engine: "optional local models", status: "planned" },
-  { feature: "Highlights, jump cuts, reframing to vertical", engine: "edit planner strategies", status: "planned" },
+  { feature: "Reframing horizontal video to vertical", engine: "edit planner + optional vision adapter", status: "planned" },
   { feature: "OpenColorIO colour management (ACES, camera log transforms)", engine: "OCIO (evaluated; no FFmpeg filter in common builds; see docs/color-management.md)", status: "planned" },
   { feature: "Mixing to a target loudness per track, audio-only normalisation tool", engine: "FFmpeg loudnorm", status: "planned" },
   { feature: "Proxies, GIF and image-sequence export, OpenTimelineIO", engine: "FFmpeg / OTIO", status: "planned" },
@@ -103,7 +103,10 @@ export const systemTools: ToolModule = (server, studio) => {
               { strategy: "remove_silence", needs: "silence analysis (run automatically)" },
               { strategy: "remove_words", needs: "transcribe_audio" },
               { strategy: "keep_segments", needs: "transcribe_audio" },
-              { strategy: "snap_to_beats", needs: "music on the timeline (detect_beats runs automatically)" }
+              { strategy: "snap_to_beats", needs: "music on the timeline (detect_beats runs automatically)" },
+              { strategy: "jump_cuts", needs: "transcript word timings, or a silence analysis (run automatically)" },
+              { strategy: "remove_repeated_takes", needs: "transcribe_audio" },
+              { strategy: "highlights", needs: "silence and scene analyses (run automatically); a transcript and keywords sharpen it", tools: ["generate_highlights", "generate_edit_alternatives"] }
             ]
           };
         }

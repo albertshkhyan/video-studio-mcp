@@ -72,7 +72,7 @@ export function registerResources(server: McpServer, studio: Studio): void {
       orNotFound(uri, async () => {
         const id = idVar(projectId, "projectId");
         const project = await store.load(id);
-        return json(uri, planView(await store.getPlan(id, idVar(planId, "planId")), project.revision));
+        return json(uri, planView(await store.getPlan(id, idVar(planId, "planId")), project));
       })
   );
 

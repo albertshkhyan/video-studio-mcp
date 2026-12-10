@@ -211,4 +211,31 @@ Finish with a prioritised fix list; do not change the project without my approva
 6. render_segment over a few cuts so I can watch them; do not claim they are on the beat unless I confirm after watching.`);
     }
   );
+
+  server.registerPrompt(
+    "cut_down_recording",
+    {
+      title: "Cut a long recording down",
+      description: "Tighten a talking recording (retakes, pauses) and propose shorter versions through reviewed plans, then check the result.",
+      argsSchema: z.object({
+        project_id: z.string().describe("Project with the recording on the timeline"),
+        targets: z.string().optional().describe("Comma-separated target lengths in seconds, e.g. 30,60"),
+        keywords: z.string().optional().describe("Comma-separated topics that matter most")
+      })
+    },
+    ({ project_id, targets, keywords }) => {
+      const lengths = (targets ?? "30,60").split(",").map((t) => Number(t.trim())).filter((t) => t > 0);
+      const words = (keywords ?? "").split(",").map((k) => k.trim()).filter(Boolean);
+      return user(`Cut down the recording in project ${project_id}.
+
+1. get_timeline and get_project_status. If the main clip has speech and no transcript exists, transcribe_audio it (keep_fillers true).
+2. save_project with label "before cut-down".
+3. create_edit_plan strategy remove_repeated_takes. Show each operation's removed and kept text; wait for my approval before apply_edit_plan.
+4. create_edit_plan strategy jump_cuts (min_pause_seconds 0.5). Report how much it removes; apply after my approval.
+5. generate_edit_alternatives with targets_seconds ${JSON.stringify(lengths.length >= 2 ? lengths : [...lengths, (lengths[0] ?? 30) * 2])}${words.length ? ` and keywords ${JSON.stringify(words)}` : ""}. For each version list the kept moments with their text and score. Scores are a ranking heuristic: say so, and do not call a moment "the best part" on the score alone.
+6. For each version I want to keep: apply_edit_plan, duplicate_project (the copy keeps that version), then undo here before applying the next. Plans made before a change go stale, so make all versions first.
+7. suggest_broll on the result; list where cut-aways would help and which imported clips might fit.
+8. run_quality_check with render true and look at the contact sheet before reporting.`);
+    }
+  );
 }
