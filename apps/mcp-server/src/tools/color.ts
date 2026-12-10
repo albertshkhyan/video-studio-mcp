@@ -100,7 +100,7 @@ export const colorTools: ToolModule = (server, studio: Studio) => {
     const out: FrameColorStats[] = [];
     for (const t of times) {
       const file = await outputPath(studio, project, { kind: "frames", baseName: `${label}-measure`, extension: "png" });
-      await renderFrame(ffmpeg, project, t, file, MEASURE_HEIGHT, signal);
+      await renderFrame(ffmpeg, project, t, file, MEASURE_HEIGHT, signal, undefined, studio.renderCache);
       out.push(await statsOfFile(file, signal));
     }
     return out;
@@ -408,12 +408,12 @@ Frame: the timeline at "at" (all tracks), a clip at "at" (rendered on its own), 
           const { clip } = requireClip(project, args.clip_id);
           const t = args.at !== undefined ? ticks(args.at) : (Math.round((clip.start + clipEnd(clip)) / 2) as Ticks);
           if (t < clip.start || t >= clipEnd(clip)) throw new StudioError("out_of_bounds", `${sec(t)} s is outside clip ${args.clip_id} (${sec(clip.start)}–${sec(clipEnd(clip))} s).`);
-          await renderFrame(ffmpeg, isolate(project, args.clip_id), t, frame, 720, signal);
+          await renderFrame(ffmpeg, isolate(project, args.clip_id), t, frame, 720, signal, undefined, studio.renderCache);
           subject = { clip_id: args.clip_id, at: sec(t) };
         } else {
           if (args.at === undefined) throw new StudioError("invalid_input", "Give at (timeline), clip_id or asset_id.");
           if (ticks(args.at) >= projectDuration(project)) throw new StudioError("out_of_bounds", `${args.at} s is past the end of the timeline.`);
-          await renderFrame(ffmpeg, project, ticks(args.at), frame, 720, signal);
+          await renderFrame(ffmpeg, project, ticks(args.at), frame, 720, signal, undefined, studio.renderCache);
           subject = { timeline: true, at: args.at, revision: project.revision };
         }
         try {
@@ -461,8 +461,8 @@ Frame: the timeline at "at" (all tracks), a clip at "at" (rendered on its own), 
         const beforeFile = await outputPath(studio, project, { kind: "frames", baseName: `${project.name}-before`, extension: "png" });
         const afterFile = await outputPath(studio, project, { kind: "frames", baseName: `${project.name}-after`, extension: "png" });
         try {
-          await renderFrame(ffmpeg, without, t, beforeFile, 720, signal);
-          await renderFrame(ffmpeg, project, t, afterFile, 720, signal);
+          await renderFrame(ffmpeg, without, t, beforeFile, 720, signal, undefined, studio.renderCache);
+          await renderFrame(ffmpeg, project, t, afterFile, 720, signal, undefined, studio.renderCache);
           const before = colorStats(await frameRgb(ffmpeg, beforeFile, undefined, signal));
           const after = colorStats(await frameRgb(ffmpeg, afterFile, undefined, signal));
           const output = await outputPath(studio, project, { kind: "frames", baseName: `${project.name}-before-after`, extension: "jpg" });

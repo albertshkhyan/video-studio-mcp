@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assignSpeakers, mergeTextSamples, plausibleText, readTranslation, sanitizeDescription, searchContent, speakerAt, speakerSummary, translationBatches } from "./index.js";
+import { assignSpeakers, labelStretches, mergeTextSamples, plausibleText, readTranslation, sanitizeDescription, searchContent, speakerAt, speakerSummary, translationBatches } from "./index.js";
 
 describe("on-screen text", () => {
   it("merges repeated readings and drops symbol noise", () => {
@@ -52,6 +52,20 @@ describe("searchContent", () => {
   });
 });
 
+describe("labelStretches", () => {
+  it("joins detections of one label that follow each other, and finds them by name", () => {
+    const d = (start: number, label: string, confidence = 0.5) => ({ start, end: start + 1, label, confidence });
+    const stretches = labelStretches([d(0, "person"), d(1, "person", 0.9), d(5, "person"), d(1, "laptop"), d(2, "laptop")], 1.5);
+    expect(stretches).toEqual([
+      { label: "person", start: 0, end: 2, detections: 2, confidence: 0.9 },
+      { label: "laptop", start: 1, end: 3, detections: 2, confidence: 0.5 },
+      { label: "person", start: 5, end: 6, detections: 1, confidence: 0.5 }
+    ]);
+    const docs = stretches.map((s) => ({ source: "objects" as const, assetId: "a", start: s.start, end: s.end, text: s.label, refId: "x" }));
+    expect(searchContent(docs, "laptops", { limit: 5 }).map((h) => h.start)).toEqual([1]);
+  });
+});
+
 describe("speakers", () => {
   const turns = [
     { start: 0, end: 10, speaker: "speaker_00", confidence: 0.9 },
@@ -94,5 +108,64 @@ describe("speakers", () => {
       ["speaker_00", 21, 2],
       ["speaker_01", 8, 1]
     ]);
+  });
+});
+
+describe("video outline", () => {
+  it("builds chapters from cuts and pauses with speech, text and shots", async () => {
+    const { buildOutline } = await import("./summary.js");
+    const outline = buildOutline(
+      {
+        durationSeconds: 120,
+        cuts: [10, 25, 61, 90],
+        pauses: [{ start: 44, end: 47 }],
+        segments: [
+          { start: 1, end: 9, text: "Welcome to the pricing dashboard tour.", speaker: "Anna" },
+          { start: 26, end: 40, text: "The pricing dashboard shows every plan.", speaker: "Anna" },
+          { start: 62, end: 80, text: "Ben explains the export settings and pricing.", speaker: "Ben" }
+        ],
+        onScreenText: [{ start: 26, end: 30, text: "Pricing" }],
+        problems: [{ start: 100, end: 101, kind: "black_frames" }]
+      },
+      { chapterMinSeconds: 20, maxChapters: 10 }
+    );
+    expect(outline.chapters.map((c) => [c.start, c.end])).toEqual([
+      [0, 25],
+      [25, 45.5],
+      [45.5, 90],
+      [90, 120]
+    ]);
+    expect(outline.chapters[0]!.shots).toBe(2);
+    expect(outline.chapters[1]!.on_screen_text).toEqual(["Pricing"]);
+    expect(outline.chapters[2]!.speakers).toEqual(["Ben"]);
+    expect(outline.shots).toEqual({ count: 5, average_seconds: 24 });
+    expect(outline.speech!.seconds).toBe(40);
+    expect(outline.speech!.speakers[0]).toEqual({ speaker: "Anna", seconds: 22 });
+    expect(outline.keywords.slice(0, 2)).toEqual(["pricing", "dashboard"]);
+    expect(outline.problems).toEqual([{ kind: "black_frames", count: 1, seconds: 1 }]);
+    expect(outline.silence_share).toBe(0.03);
+  });
+
+  it("caps the number of chapters and reports what is unknown as null", async () => {
+    const { buildOutline } = await import("./summary.js");
+    const cuts = Array.from({ length: 59 }, (_, i) => (i + 1) * 10);
+    const outline = buildOutline({ durationSeconds: 600, cuts }, { chapterMinSeconds: 10, maxChapters: 8 });
+    expect(outline.chapters.length).toBeLessThanOrEqual(8);
+    expect(outline.chapters.at(-1)!.end).toBe(600);
+    expect(outline.speech).toBeNull();
+    const bare = buildOutline({ durationSeconds: 30 }, { chapterMinSeconds: 10, maxChapters: 8 });
+    expect(bare.shots).toBeNull();
+    expect(bare.chapters).toEqual([{ start: 0, end: 30, shots: null, speech: null, speakers: [], on_screen_text: [], description: null }]);
+  });
+
+  it("reads a model summary and drops unusable parts", async () => {
+    const { readSummary } = await import("./summary.js");
+    expect(readSummary({ summary: "A tour of the pricing page.", topics: ["pricing", 3], chapter_titles: ["Intro"] }, 2)).toEqual({
+      summary: "A tour of the pricing page.",
+      topics: ["pricing"],
+      chapterTitles: ["Intro", null]
+    });
+    expect(readSummary({ summary: "" }, 1)).toBeUndefined();
+    expect(readSummary("text", 1)).toBeUndefined();
   });
 });

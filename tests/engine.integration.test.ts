@@ -3,6 +3,7 @@
  * Skipped automatically when ffmpeg is not installed.
  */
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { existsSync, mkdtempSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -22,7 +23,12 @@ import {
   detectScenes,
   detectSilence,
   getPreset,
+  RenderCache,
+  renderPreviewIncremental,
+  loudnessGain,
   measureLoudness,
+  measureRangeLoudness,
+  dbToGain,
   renderFrame,
   renderProject,
   waveform
@@ -211,5 +217,75 @@ describe.skipIf(!hasFfmpeg)("media engine (real FFmpeg)", () => {
     const graded = colorStats(await frameRgb(ffmpeg, result.output, 1));
     expect(graded.luma.mean).toBeGreaterThan(plain.luma.mean + 0.05);
     expect(usable.length).toBeGreaterThanOrEqual(8);
+  });
+
+  it("measures a range's loudness and a gain that reaches the target", async () => {
+    const now = new Date().toISOString();
+    const music = await buildAsset(ffmpeg, path.join(fixtures, "music.wav"), { id: randomId("asset"), now, maxBytes: 1e12 });
+    const whole = await measureLoudness(ffmpeg, music);
+    const range = await measureRangeLoudness(ffmpeg, music.path, { start: 0, duration: music.media.durationTicks });
+    expect(range.integratedLufs).not.toBeNull();
+    expect(Math.abs(range.integratedLufs! - Number(whole.summary.integratedLufs))).toBeLessThan(0.2);
+    const part = await measureRangeLoudness(ffmpeg, music.path, { start: 2 * S, duration: 3 * S });
+    expect(part.seconds).toBeCloseTo(3, 3);
+    expect(part.integratedLufs).not.toBeNull();
+
+    // Apply the gain as clip volume, render, and measure the result.
+    const decision = loudnessGain({ measuredLufs: part.integratedLufs!, truePeakDbtp: part.truePeakDbtp, targetLufs: -20, ceilingDbtp: -1, maxGainDb: 18 });
+    const project = await store.create({ name: "Levels", settings: { width: 640, height: 360, frameRate: { num: 25, den: 1 } } });
+    const built = await store.mutate(project.id, "levels", (p, tools) => {
+      p.assets.push(music);
+      const a1 = createTrack(p, tools.ctx, { kind: "audio" });
+      addClip(p, tools, { trackId: a1.id, assetId: music.id, start: 0, sourceIn: 2 * S, duration: 3 * S, volume: dbToGain(decision.gainDb) });
+    });
+    const wav = path.join(work, "levels.wav");
+    const preset = getPreset("audio_wav")!;
+    const out = await renderProject(ffmpeg, { project: built.project, output: wav, settings: { ...preset.settings, loudness: undefined } as typeof preset.settings });
+    expect(out.validation.ok, JSON.stringify(out.validation.checks)).toBe(true);
+    const after = await measureRangeLoudness(ffmpeg, wav, { start: 0, duration: 3 * S });
+    expect(Math.abs(after.integratedLufs! - decision.resultLufs)).toBeLessThan(0.7);
+  });
+
+  it("renders previews in cached chunks and reuses only unchanged ones", async () => {
+    const now = new Date().toISOString();
+    const talk = await buildAsset(ffmpeg, path.join(fixtures, "talk.mp4"), { id: randomId("asset"), now, maxBytes: 1e12 });
+    const broll = await buildAsset(ffmpeg, path.join(fixtures, "broll.mp4"), { id: randomId("asset"), now, maxBytes: 1e12 });
+    const project = await store.create({ name: "Chunks", settings: { width: 640, height: 360, frameRate: { num: 25, den: 1 } } });
+    const built = await store.mutate(project.id, "build", (p, tools) => {
+      p.assets.push(talk, broll);
+      const v1 = createTrack(p, tools.ctx, { kind: "video" });
+      addClip(p, tools, { trackId: v1.id, assetId: talk.id, start: 0, duration: 6 * S });
+      addClip(p, tools, { trackId: v1.id, assetId: broll.id, start: 6 * S, duration: 2 * S });
+    });
+    const cache = new RenderCache(path.join(work, "cache"), 1e9);
+    const preset = getPreset("youtube_1080p")!;
+    const settings = { ...preset.settings, quality: 28, hardware: "off" as const, audioBitrateKbps: 128 };
+    delete (settings as { loudness?: unknown }).loudness;
+    const first = await renderPreviewIncremental(ffmpeg, { project: built.project, output: path.join(work, "p1.mp4"), settings, previewHeight: 180, cache, chunkSeconds: 2 });
+    expect(first.validation.ok, JSON.stringify(first.validation.checks)).toBe(true);
+    expect(first.chunks).toMatchObject({ total: 4, reused: 0 });
+    expect(first.durationSeconds).toBeCloseTo(8, 3);
+    expect(first.validation.summary.video?.height).toBe(180);
+    const again = await renderPreviewIncremental(ffmpeg, { project: built.project, output: path.join(work, "p2.mp4"), settings, previewHeight: 180, cache, chunkSeconds: 2 });
+    expect(again.chunks.reused).toBe(4);
+    expect(again.validation.ok).toBe(true);
+    // Change only the last clip: only the last chunk is rendered again.
+    const edited = await store.mutate(project.id, "fade", (p, tools) => {
+      applyEffect(p, tools.ctx, p.tracks[0]!.clips[1]!.id, "color_adjust", { saturation: 0 });
+    });
+    const third = await renderPreviewIncremental(ffmpeg, { project: edited.project, output: path.join(work, "p3.mp4"), settings, previewHeight: 180, cache, chunkSeconds: 2 });
+    expect(third.chunks.reused).toBe(3);
+    expect(third.validation.ok, JSON.stringify(third.validation.checks)).toBe(true);
+    // A range on the same grid reuses the chunks it covers.
+    const part = await renderPreviewIncremental(ffmpeg, { project: edited.project, output: path.join(work, "p4.mp4"), settings, previewHeight: 180, cache, chunkSeconds: 2, range: { start: 2 * S, end: 6 * S } });
+    expect(part.chunks).toMatchObject({ total: 2, reused: 2 });
+    expect(part.durationSeconds).toBeCloseTo(4, 3);
+
+    // Frames: a second identical request is served from the cache, byte for byte.
+    const f1 = await renderFrame(ffmpeg, edited.project, 7 * S, path.join(work, "f1.png"), 180, undefined, undefined, cache);
+    const f2 = await renderFrame(ffmpeg, edited.project, 7 * S, path.join(work, "f2.png"), 180, undefined, undefined, cache);
+    expect([f1.cached, f2.cached]).toEqual([false, true]);
+    expect(readFileSync(f2.output).equals(readFileSync(f1.output))).toBe(true);
+    expect((await cache.usage()).entries).toBeGreaterThanOrEqual(6);
   });
 });

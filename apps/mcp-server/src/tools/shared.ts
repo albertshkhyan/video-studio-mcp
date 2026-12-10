@@ -162,6 +162,9 @@ export async function runAnalysis(
       throw new StudioError("invalid_input", "motion_track needs a region to follow.", "Use track_motion.");
     case "speakers":
       throw new StudioError("invalid_input", "Speakers come from an optional AI engine, not a measurement.", "Use detect_speakers.");
+    case "objects":
+    case "faces":
+      throw new StudioError("invalid_input", `${kind === "objects" ? "Objects" : "Faces"} come from an optional detection model, not a measurement.`, "Use detect_objects.");
   }
   const result: AnalysisResult = {
     id: randomId("analysis"),

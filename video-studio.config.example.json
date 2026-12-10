@@ -14,11 +14,14 @@
     "renderTimeoutMs": 21600000,
     "maxConcurrentRenders": 1,
     "maxConcurrentAnalyses": 2,
+    "maxConcurrentMediaJobs": 2,
     "ffmpegThreads": 0,
     "maxImportBytes": 536870912000
   },
   "preview": {
-    "maxHeight": 540
+    "maxHeight": 540,
+    "cacheMb": 4096,
+    "chunkSeconds": 10
   },
   "history": {
     "limit": 100
@@ -43,6 +46,11 @@
       "path": "~/tools/sherpa-onnx/bin/sherpa-onnx-offline-speaker-diarization",
       "segmentationModel": { "path": "~/models/sherpa-onnx-pyannote-segmentation-3-0/model.onnx", "license": "MIT", "attribution": "pyannote segmentation-3.0, CNRS" },
       "embeddingModel": { "path": "~/models/wespeaker_en_voxceleb_resnet34.onnx", "license": "CC-BY-4.0", "attribution": "WeSpeaker ResNet34 trained on VoxCeleb" },
+      "threads": 2
+    },
+    "detection": {
+      "objectModel": { "path": "~/.video-studio/models/detection/yolox_s.onnx", "license": "Apache-2.0", "attribution": "YOLOX-S, Megvii (github.com/Megvii-BaseDetection/YOLOX), trained on COCO" },
+      "faceModel": { "path": "~/.video-studio/models/detection/face_detection_yunet_2023mar.onnx", "license": "MIT", "attribution": "YuNet face detector (2023mar), Shiqi Yu et al., OpenCV Zoo" },
       "threads": 2
     },
     "ollama": {

@@ -1,5 +1,5 @@
 import path from "node:path";
-import { StudioError, ensureDir } from "@video-studio/core";
+import { NON_COMMERCIAL_LICENSE, StudioError, ensureDir } from "@video-studio/core";
 import { type ImageSequence, buildAsset, encodeSequence, findSequence, probeMedia } from "@video-studio/media-engine";
 import { type PiperVoice, synthesize } from "@video-studio/piper";
 import { type Asset, type LicenseInfo, type Rational, parseRational, rationalFromNumber } from "@video-studio/project-schema";
@@ -27,6 +27,23 @@ export function frameRateFrom(input: number | string): Rational {
 export function licenseFrom(l: { spdx?: string | undefined; attribution?: string | undefined; source_url?: string | undefined; notes?: string | undefined } | undefined): LicenseInfo | undefined {
   if (!l) return undefined;
   return { ...(l.spdx ? { spdx: l.spdx } : {}), ...(l.attribution ? { attribution: l.attribution } : {}), ...(l.source_url ? { sourceUrl: l.source_url } : {}), ...(l.notes ? { notes: l.notes } : {}) };
+}
+
+export type LicenseFlag = "unknown" | "non_commercial" | "no_derivatives" | "share_alike" | "attribution_missing";
+
+/**
+ * Warnings a recorded licence raises, read from its SPDX id (CC-BY-NC-SA-4.0
+ * and similar). A heuristic aid for get_license_report, not a legal verdict.
+ */
+export function licenseFlags(license: LicenseInfo | undefined): LicenseFlag[] {
+  const id = license?.spdx?.trim();
+  if (!id) return ["unknown"];
+  const flags: LicenseFlag[] = [];
+  if (NON_COMMERCIAL_LICENSE.test(id)) flags.push("non_commercial");
+  if (/(^|[^a-z])nd([^a-z]|$)/i.test(id)) flags.push("no_derivatives");
+  if (/(^|[^a-z])sa([^a-z]|$)/i.test(id)) flags.push("share_alike");
+  if (/^cc-by/i.test(id) && !license?.attribution?.trim()) flags.push("attribution_missing");
+  return flags;
 }
 
 export async function importFile(

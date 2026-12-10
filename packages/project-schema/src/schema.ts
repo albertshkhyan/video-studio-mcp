@@ -389,7 +389,7 @@ export type VideoProject = z.infer<typeof VideoProjectSchema>;
 export const ProvenanceSchema = z.enum(["measured", "heuristic", "ai_interpretation"]);
 export type Provenance = z.infer<typeof ProvenanceSchema>;
 
-export const AnalysisKindSchema = z.enum(["silence", "black_frames", "scenes", "frozen_frames", "loudness", "beats", "blurry_frames", "on_screen_text", "scene_descriptions", "motion_track", "speakers"]);
+export const AnalysisKindSchema = z.enum(["silence", "black_frames", "scenes", "frozen_frames", "loudness", "beats", "blurry_frames", "on_screen_text", "scene_descriptions", "motion_track", "speakers", "objects", "faces"]);
 export type AnalysisKind = z.infer<typeof AnalysisKindSchema>;
 
 export const AnalysisSegmentSchema = z.object({

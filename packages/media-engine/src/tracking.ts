@@ -246,20 +246,26 @@ export async function trackRegion(
 /** A sheet of source frames with a box drawn on each, to check tracking by eye. */
 export async function boxSheet(
   ffmpeg: Ffmpeg,
-  items: ReadonlyArray<{ file: string; at: number; box: Box; sourceWidth: number }>,
+  items: ReadonlyArray<{ file: string; at: number; box?: Box; boxes?: ReadonlyArray<{ box: Box; color?: string }>; sourceWidth: number; sourceHeight?: number; stillImage?: boolean }>,
   output: string,
   options: { columns: number; tileWidth: number; signal?: AbortSignal }
 ): Promise<{ output: string; tiles: number }> {
   if (items.length === 0) throw new StudioError("invalid_input", "Nothing to show.");
   const dir = await mkdtemp(path.join(tmpdir(), "vs-boxes-"));
   try {
+    // Tiles must share one size for FFmpeg's tile filter: the tallest picture sets it, others are padded.
+    const W = options.tileWidth;
+    const heights = items.filter((it) => it.sourceHeight).map((it) => 2 * Math.round((W * it.sourceHeight!) / it.sourceWidth / 2));
+    const H = heights.length === items.length ? Math.max(...heights) : undefined;
     let i = 0;
     for (const item of items) {
       const f = options.tileWidth / item.sourceWidth;
-      const b = item.box;
-      const draw = `drawbox=x=${Math.round(b.x * f)}:y=${Math.round(b.y * f)}:w=${Math.max(2, Math.round(b.width * f))}:h=${Math.max(2, Math.round(b.height * f))}:color=yellow@0.9:t=3`;
-      const args = ["-loglevel", "error", "-y", ...ffmpeg.inputArgs(item.file, item.at > 0 ? { seek: item.at.toFixed(6) } : {})];
-      args.push("-map", "0:v:0", "-frames:v", "1", "-vf", `scale=${options.tileWidth}:-2,setsar=1,${draw}`, ffmpeg.outputArg(path.join(dir, `tile${String(++i).padStart(3, "0")}.png`)));
+      const boxes = [...(item.box ? [{ box: item.box }] : []), ...(item.boxes ?? [])].slice(0, 64);
+      const draw = boxes
+        .map(({ box: b, color }) => `drawbox=x=${Math.round(b.x * f)}:y=${Math.round(b.y * f)}:w=${Math.max(2, Math.round(b.width * f))}:h=${Math.max(2, Math.round(b.height * f))}:color=${/^[a-z]+(@[0-9.]+)?$/.test(color ?? "") ? color : "yellow@0.9"}:t=3`)
+        .join(",");
+      const args = ["-loglevel", "error", "-y", ...ffmpeg.inputArgs(item.file, !item.stillImage && item.at > 0 ? { seek: item.at.toFixed(6) } : {})];
+      args.push("-map", "0:v:0", "-frames:v", "1", "-vf", `scale=${W}:-2,setsar=1${draw ? `,${draw}` : ""}${H ? `,pad=${W}:${H}:0:(oh-ih)/2:color=0x202020` : ""}`, ffmpeg.outputArg(path.join(dir, `tile${String(++i).padStart(3, "0")}.png`)));
       await ffmpeg.run(args, { timeoutMs: ffmpeg.config.limits.frameTimeoutMs, ...(options.signal ? { signal: options.signal } : {}) });
     }
     await assembleTiles(ffmpeg, dir, items.length, output, options);

@@ -9,7 +9,7 @@ The agent works on a saved, editable project, not on files. It imports media, bu
 - **Frame-accurate:** time is stored as integer ticks (705,600,000 per second), so NTSC rates such as 29.97 stay exact.
 - **Honest capabilities:** effects that are not implemented are refused, never approximated. `list_capabilities` reports what this machine supports.
 
-> **Status: 0.5 ("Studio and interchange").** The core editing, analysis, planning and export pipeline works end to end, with transcription, captions and narration (0.2), the audio and colour studio (0.3), and quality checks, smarter automatic edits and optional local AI analysis (0.4), and 0.5 adds a visual studio in the browser, OpenTimelineIO import and export, proxies, transparent and image-sequence media, integration contracts, a command line, and optional speaker diarization with narration timing. See the [roadmap](ROADMAP.md).
+> **Status: 0.6 ("Complete toolset and production readiness").** The core editing, analysis, planning and export pipeline works end to end. Earlier releases added transcription, captions and narration (0.2), the audio and colour studio (0.3), quality checks, smarter automatic edits and optional local AI analysis (0.4), and the browser studio, OpenTimelineIO interchange, proxies, integration contracts, a command line and optional speaker diarization (0.5). 0.6 adds the remaining tools from the brief: loudness normalisation and mixing, cut suggestions, fast previews, project packages and video summaries. It also adds a render cache with incremental previews, 17 production skills for agents, licence tracking per asset, and optional object and face detection. See the [roadmap](ROADMAP.md).
 
 ## Requirements
 
@@ -22,6 +22,7 @@ Optional, each enabling more tools (`list_capabilities` section `speech` shows w
 - **Transcription:** [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (`brew install whisper-cpp`) and a ggml model, e.g. `ggml-base.en.bin` or `ggml-small.bin`.
 - **Narration:** [Piper](https://github.com/OHF-Voice/piper1-gpl) (`pip install piper-tts`) and voice models (`.onnx` + `.onnx.json`). Check each voice's licence on its model card and record it in the config.
 - **Speaker diarization (who speaks when):** [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0). Download a prebuilt release archive for your platform and use its `bin/sherpa-onnx-offline-speaker-diarization`, plus two models: [pyannote segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0) (MIT) and a speaker-embedding model such as WeSpeaker ResNet34 trained on VoxCeleb (CC-BY-4.0; give attribution). Record each model's licence in the config. Avoid models whose licence is non-commercial (for example reverb-diarization); the server warns when a recorded licence says so.
+- **Objects and faces:** `npm run setup:detection` installs [ONNX Runtime for Node](https://github.com/microsoft/onnxruntime) (MIT, about 300 MB, into the data folder, not into the project), downloads [YOLOX-S](https://github.com/Megvii-BaseDetection/YOLOX) (Apache-2.0; 80 COCO categories) and [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) (MIT; faces), checks each file against a pinned SHA-256, and prints the `engines.detection` settings to add. `--object-model nano` picks the smaller, less accurate YOLOX-Nano; `--no-faces` skips YuNet.
 - **On-screen text (OCR):** [Tesseract](https://github.com/tesseract-ocr/tesseract) (`brew install tesseract`, Apache-2.0).
 - **Scene descriptions and subtitle translation:** [Ollama](https://github.com/ollama/ollama) (MIT) running locally, with a vision model and a text model you choose. Off by default; turn it on in the config and record each model's licence. Model licences differ: Qwen3 models are Apache-2.0, Gemma models use the Gemma Terms of Use, which restrict some uses. Frames and text are only sent to a loopback address.
 
@@ -40,14 +41,16 @@ Check that everything works (this generates small test clips with FFmpeg, then d
 ```bash
 npm test             # unit + engine integration tests
 npm run fixtures     # generate test media into fixtures/generated
-npm run smoke        # build, start the server over stdio, run 53 tool calls
+npm run smoke        # build, start the server over stdio, run 61 tool calls
 npm run smoke:speech # transcription, filler cuts, captions (with burn-in), narration, narration timing, ducking
 npm run smoke:speakers # speaker diarization, renaming, speaker-labelled transcripts and captions
+npm run smoke:detection # object and face detection (contract always; real models after setup:detection)
 npm run smoke:audio-color # beats and cutting to music, audio QA, audio effects, colour correction, matching, scopes
 npm run smoke:editing # quality checks, plan strategies, reframing, optional OCR and local models
 npm run smoke:motion  # transitions, keyframes, masks, Ken Burns, speed ramps, tracking, following reframes (frames are measured)
 npm run smoke:interchange # GIF, PNG sequence and transparent exports, proxies, image sequences, OpenTimelineIO round trip
 npm run smoke:integrations # artifact manifests, a Demo Pilot submission built and delivered, the CLI
+npm run bench        # timings on generated 1080p media, or on your own files with --media a.mp4,b.mov
 ```
 
 `smoke:speech` needs whisper.cpp with a model and macOS `say` (to make a speech clip); it skips otherwise. Piper is replaced by a stub there, so it checks the narration contract, not voice quality. `smoke:speakers` uses the real sherpa-onnx engine when `VIDEO_STUDIO_DIARIZATION`, `VIDEO_STUDIO_DIARIZATION_SEGMENTATION` and `VIDEO_STUDIO_DIARIZATION_EMBEDDING` (or `engines.diarization` in the local config) are set, and a stub with the same command-line contract otherwise.
@@ -88,6 +91,9 @@ Environment variables override individual settings.
 | `hardwareAcceleration` | `VIDEO_STUDIO_HWACCEL` | `auto` | `auto` uses VideoToolbox when present, with CPU fallback; `off` forces CPU |
 | `limits.*` | | see example | Timeouts, concurrent jobs, import size limit, FFmpeg threads |
 | `preview.maxHeight` | | `540` | Height of preview frames |
+| `preview.cacheMb` | | `4096` | Size of the render cache in `<dataDir>/cache/render` (least recently used entries go first); `0` turns caching and chunked previews off |
+| `preview.chunkSeconds` | | `10` | Length of preview chunks; only chunks whose content changed are rendered again |
+| `limits.maxConcurrentMediaJobs` | | `2` | Proxy, import and other media jobs run at the same time |
 | `history.limit` | | `100` | Undo steps kept per project |
 | `logLevel` | `VIDEO_STUDIO_LOG_LEVEL` | `info` | Logs go to stderr as JSON lines |
 | `engines.whisper.path` / `.model` | `VIDEO_STUDIO_WHISPER` / `VIDEO_STUDIO_WHISPER_MODEL` | `whisper-cli` / none | whisper.cpp binary and ggml model; transcription is off without a model |
@@ -97,6 +103,9 @@ Environment variables override individual settings.
 | `engines.diarization.path` | `VIDEO_STUDIO_DIARIZATION` | `sherpa-onnx-offline-speaker-diarization` | sherpa-onnx diarization binary |
 | `engines.diarization.segmentationModel` / `.embeddingModel` | | none | `{ path, license, attribution? }` each; `detect_speakers` is off until both are set |
 | `engines.diarization.threads` / `.timeoutMs` | | `2` / 2 hours | CPU threads per model and the time limit of one run |
+| `engines.detection.runtimeDir` | | `<dataDir>/runtime` | Folder whose `node_modules` holds onnxruntime-node |
+| `engines.detection.objectModel` / `.faceModel` | | none | `{ path, license, attribution? }`: a YOLOX ONNX export and YuNet; `detect_objects` finds what has a model |
+| `engines.detection.threads` | | `2` | CPU threads per model |
 | `engines.tesseract.path` / `.languages` | `VIDEO_STUDIO_TESSERACT` | `tesseract` / `eng` | OCR binary and languages (`eng+deu`) |
 | `engines.ollama.enabled` / `.url` | | `false` / `http://127.0.0.1:11434` | Local Ollama server; must be a loopback address or it stays off |
 | `engines.ollama.visionModel` / `.textModel` | | none | `{ name, license }` for `describe_scenes` and `translate_subtitles` |
@@ -110,26 +119,28 @@ Relative paths in the config file are resolved from the config file's folder, an
 | Area | Tools |
 |---|---|
 | Projects | `create_project` `list_projects` `open_project` `inspect_project` `get_project_status` `save_project` (snapshot) `restore_snapshot` `duplicate_project` `delete_project` `undo` `redo` |
-| Media | `import_media` `import_image_sequence` (numbered PNG/JPEG/TIFF/EXR/DPX frames, alpha kept) `inspect_media` `list_assets` `relink_asset` `remove_asset` `generate_proxy` `generate_thumbnails` `extract_frames` `generate_contact_sheet` `generate_waveform` `extract_audio` |
+| Media | `import_media` `import_image_sequence` (numbered PNG/JPEG/TIFF/EXR/DPX frames, alpha kept) `inspect_media` `list_assets` `relink_asset` `set_asset_license` `remove_asset` `generate_proxy` `generate_thumbnails` `extract_frames` `generate_contact_sheet` `generate_waveform` `extract_audio` |
 | Timeline | `get_timeline` `create_track` `update_track` `remove_track` `add_clip` `update_clip` `remove_clip` `split_clip` `trim_clip` (trim, ripple, roll, slip, slide) `move_clip` `ripple_delete` `set_clip_speed` `add_keyframe` `add_transition` `apply_effect` `update_effect` `remove_effect` `add_marker` `remove_marker` `update_subtitles` |
 | Motion | `add_keyframe` (scale, position, opacity, volume; linear, hold and eased) `remove_keyframes` `animate_clip` (Ken Burns zooms and pans) `speed_ramp` `track_motion` (follow a region; another clip can move with it) |
 | Analysis | `analyze_video` `detect_silence` `detect_scenes` `detect_black_frames` `detect_frozen_frames` `detect_blurry_frames` `detect_beats` `track_motion` `analyze_audio` `get_analysis` |
-| AI analysis (optional) | `detect_text` (OCR) `describe_scenes` (local vision model) `search_video_content` `list_available_models` |
+| AI analysis (optional) | `detect_objects` (objects and faces with boxes, local ONNX models) `detect_text` (OCR) `describe_scenes` (local vision model) `search_video_content` `generate_video_summary` (chapters, speech, shots, on-screen text; optional prose from a local model) `list_available_models` |
 | Quality | `run_quality_check` (timeline checks, optional render or file checks, contact sheet, JSON and Markdown report) |
-| Audio | `audio_quality_report` (asset, timeline mix or file) `enhance_audio` `apply_audio_ducking` `generate_waveform` `extract_audio` |
+| Audio | `audio_quality_report` (asset, timeline mix or file) `enhance_audio` `normalize_audio` `mix_audio` `apply_audio_ducking` `generate_waveform` `extract_audio` |
 | Colour | `analyze_colors` `apply_color_correction` (auto or manual) `match_color_grade` `apply_lut` `generate_color_scopes` `render_before_after` |
-| Automatic editing | `create_edit_plan` (remove_silence, remove_words, keep_segments, snap_to_beats, jump_cuts, remove_repeated_takes, highlights) `remove_silence` `remove_fillers` `synchronize_to_music` `generate_highlights` `generate_edit_alternatives` `suggest_broll` `reframe_video` (fixed or following crops) `preview_edit_plan` `apply_edit_plan` `reject_edit_plan` `list_edit_plans` |
+| Automatic editing | `suggest_cuts` (a read-only survey of pauses, fillers, repeated takes and bad frames) `create_edit_plan` (remove_silence, remove_words, keep_segments, snap_to_beats, jump_cuts, remove_repeated_takes, highlights) `remove_silence` `remove_fillers` `synchronize_to_music` `generate_highlights` `generate_edit_alternatives` `suggest_broll` `reframe_video` (fixed or following crops) `preview_edit_plan` `apply_edit_plan` `reject_edit_plan` `list_edit_plans` |
 | Speech and captions | `transcribe_audio` `get_transcript` `search_transcript` `generate_subtitles` `apply_caption_style` `translate_subtitles` (local model) `remove_fillers` `detect_speakers` `rename_speakers` `list_voices` `generate_narration` `synchronize_narration` `apply_audio_ducking` |
-| Rendering | `render_frame` `render_segment` (both use proxies when present) `render_video` `get_render_status` `cancel_render` `validate_export` |
-| Interchange | `export_timeline` (OpenTimelineIO, JSON, SRT, VTT, ASS) `import_timeline` (OpenTimelineIO from Resolve, Kdenlive, Premiere via adapters, or this studio) |
+| Rendering | `render_frame` `render_segment` (both use proxies when present) `preview_project` (whole timeline at low resolution with a storyboard) `render_video` `get_render_status` `cancel_render` `validate_export` `list_renderers` |
+| Interchange | `export_timeline` (OpenTimelineIO, JSON, SRT, VTT, ASS) `import_timeline` (OpenTimelineIO from Resolve, Kdenlive, Premiere via adapters, or this studio) `export_project` / `import_project` (portable project packages with analyses, transcripts and optionally media) |
 | Integrations | `import_artifacts` (renders from motion-graphics tools, Blender, 2D animation, with placement by time or marker) `build_demo_project` (Demo Pilot submissions: scenes, narration, captions, markers) `deliver_project` (video, subtitles, thumbnail, OTIO and `delivery.json` in one folder) |
 | Studio | `open_studio` (the visual editor's address) `get_studio_requests` `respond_to_studio_request` (instructions the user typed in the studio) |
 | System | `list_capabilities` `check_dependencies` `get_system_resources` `get_license_report` `get_diagnostics` |
 
 The server also offers:
 
-- **Resources:** projects, timelines, analysis results, transcripts, edit plans, the effect catalog, export presets and caption presets, under `video-studio://…`.
+- **Resources:** projects, timelines, analysis results, transcripts, edit plans, the effect catalog, export presets, caption presets and the production skills, under `video-studio://…`.
 - **Prompts:** `tighten_talking_head`, `rough_cut`, `caption_and_clean`, `narrate_outline`, `export_for_platform`, `quality_check`, `clean_up_audio`, `color_grade`, `cut_to_music` and `cut_down_recording`.
+
+**Production skills:** [skills/](skills/README.md) holds 17 skills for agents: editing, storytelling, composition, shot selection, rhythm, continuity, sound design, colour, short-form, product videos, tutorials, screen recordings, captions, accessibility, QA, export and licensing. Each has rules, worked examples with real tool calls, anti-patterns, and validation criteria marked as measured (a tool checks it) or review (someone has to look). They are served as `video-studio://skills/{name}` and can be linked into Claude Code as native skills. A test keeps every tool, parameter and preset they name in step with the code.
 
 **Captions:** presets `youtube`, `shorts`, `reels`, `tiktok`, `tutorial`, `documentary` and `product_demo`, scaled to the project size, with word highlighting or karaoke timing. Captions are built through the current edit and keep word timings, so later cuts keep them in sync. Transcripts are stored as `ai_interpretation`, never as measurements.
 
@@ -209,11 +220,13 @@ integrations/whisper     whisper.cpp adapter (transcription)
 integrations/piper       Piper adapter (narration)
 integrations/tesseract   Tesseract adapter (OCR)
 integrations/sherpa-onnx sherpa-onnx adapter (speaker diarization)
+integrations/onnx-detect  Object and face detection through ONNX Runtime (YOLOX, YuNet decoding)
 integrations/ollama      Local Ollama client (loopback only)
 scripts/                 Fixture and JSON Schema generators
-tests/                   Engine integration tests against real FFmpeg
+tests/                   Engine integration tests against real FFmpeg, skills checks
 examples/integrations    Example artifact manifest and Demo Pilot submission
 docs/                    Design notes (colour management, integration contracts)
+skills/                  Production skills for agents (SKILL.md each), also served as MCP resources
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the design, [SECURITY.md](SECURITY.md) for the threat model, and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for licensing.

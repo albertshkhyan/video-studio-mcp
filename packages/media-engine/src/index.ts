@@ -13,3 +13,6 @@ export * from "./color.js";
 export * from "./framing.js";
 export * from "./tracking.js";
 export * from "./sequence.js";
+export * from "./levels.js";
+export * from "./cache.js";
+export * from "./incremental.js";

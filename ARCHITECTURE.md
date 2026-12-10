@@ -142,6 +142,40 @@ The studio is a second way into the same tools, not a second editor.
 - **Requests.** Text typed in the assistant panel is stored in `dataDir/studio/requests.json` (control characters stripped, 4000 characters at most). The agent reads it with `get_studio_requests`, treating it as the user's words, and answers with `respond_to_studio_request`.
 - **HTTP.** `node:http` on 127.0.0.1, started by `open_studio`. The security checks are listed in [SECURITY.md](SECURITY.md).
 
+## Packages, previews and summaries
+
+- **Project packages** (`export_project`, `import_project`, apps/mcp-server `packaging.ts`): a new folder with `video-studio-package.json` (format `video_studio.package` v1), `project.json`, analyses, transcripts, `timeline.otio` and optionally `media/`. Media the studio made itself is copied by default; other media is referenced by original path, size and fingerprint. On import the manifest is checked against a strict schema, every listed file must be a plain relative path that resolves inside the package and stays under a size cap, and the project is validated before anything is created. Packaged media is copied into the new project; referenced media is used only if it is inside the allowed folders, otherwise the asset is marked missing (pointing at a path that does not exist) until `relink_asset`. Proxies, renders and undo history are not packaged.
+- **`preview_project`** renders the whole timeline through the same filter graph as an export at a reduced height (proxies where usable), then takes a contact sheet of the preview as a storyboard.
+- **`suggest_cuts`** runs the planner's pure strategies (remove_silence, remove_words, remove_repeated_takes) in memory and adds black, frozen and blurry stretches mapped to the timeline; nothing is stored except silence analyses it had to run.
+- **`generate_video_summary`**: `buildOutline` (ai-analysis, pure) splits the video into chapters at scene cuts and long pauses (minimum length grows until the chapter cap holds) and fills each from transcripts, speakers, on-screen text and descriptions; shots, silence and problem stretches are measured. With `narrative`, a local text model writes prose and chapter titles from the outline only, stored nowhere and labelled `ai_interpretation`.
+- **`list_renderers`** reports the FFmpeg renderer (codec to encoder table `VIDEO_CODEC_ENCODERS`, hardware encoders, features) and MLT as evaluated but not used.
+
+## Render cache and incremental previews
+
+**Cache keys.** `renderKey` (media-engine `cache.ts`) hashes with SHA-256 everything that decides the output: the compiled `filter_complex`, the input arguments (paths and seeks), each input's fingerprint, size and modification time, burn-in subtitle files by content (not by path), the output arguments and the FFmpeg version. Two renders with the same key produce the same bytes, so a hit is copied instead of rendered. `RenderCache` stores entries as `<key>.<ext>` in `<dataDir>/cache/render`, writes through a temporary file and a rename, refreshes an entry's modification time on every hit, and removes the least recently used entries once the total passes `preview.cacheMb`. Keys and extensions are validated, so no caller can turn a key into a path. Every render first re-checks its assets on disk (size and modification time, then the sampled fingerprint) and refuses changed or missing ones, so a file replaced in place cannot be served from a stale entry. Proxies get a new file name each time they are made. The cache holds only renders and can be deleted at any time.
+
+**Frames.** `render_frame`, colour previews and scopes look up a frame before rendering it and report `cached`.
+
+**Incremental previews.** `render_segment`, `preview_project` and `preview_edit_plan` split the range on a fixed grid of `preview.chunkSeconds` (absolute timeline positions, so a chunk boundary does not move when the range does). Each chunk is compiled on its own; its graph contains only the clips, transitions and captions that reach into it, so an edit at minute 3 leaves the keys of every other chunk unchanged. Chunks are Matroska files with H.264 video and PCM audio, so they join without re-encoding the picture or adding AAC priming gaps at the joins: the concat demuxer (`file` and `pipe` protocols only) copies the video and encodes the audio to AAC once. The result is validated like any export. With `cacheMb` 0 previews render in one pass. Exports (`render_video`) always render in one pass and do not use the cache.
+
+**Measurements** (`npm run bench`, Apple M5 Pro, FFmpeg 9.0.2, a 60 s 1080p30 timeline of six generated clips with a dissolve, a speed change and a grade):
+
+| Step | Time |
+|---|---|
+| Silence / scene / loudness analysis of a 20 s clip | 332x / 83x / 177x real time |
+| 5 frames, cold / cached | 0.50 s / under 0.01 s |
+| Preview at 540p, one pass | 3.56 s |
+| Preview in chunks, cold (6 chunks) | 5.48 s |
+| Preview after editing one clip (1 of 6 rendered) | 1.46 s |
+| Preview, nothing changed | 0.61 s |
+| Export 1080p, VideoToolbox / libx264 | 7.22 s / 7.05 s |
+
+A cold chunked preview costs about 50 % more than one pass (each chunk starts its own FFmpeg and decodes from its seek point), and pays off from the first re-render after an edit. The two encoders take about the same time here because the filter graph, not the encoder, is the bottleneck. These numbers are from generated test media; `--media` runs the same steps on real files.
+
+## Production skills
+
+`skills/<name>/SKILL.md` files (Agent Skills format) carry the craft knowledge that tool descriptions do not: rules, examples written as tool calls, anti-patterns, and validation criteria split into **measured** (a tool can check it) and **review** (someone must look or listen), which mirrors the measured/heuristic/AI split in the tools themselves. `apps/mcp-server/src/skills.ts` serves them as resources (`video-studio://skills`, `video-studio://skills/{name}`): the name must match `[a-z0-9-]` and the file is always `<skills>/<name>/SKILL.md`, so no caller-controlled path is read. `tests/skills.test.ts` lints them against the source: every snake_case name in backticks must be a registered tool or appear in the code (parameters, presets, check names, strategies), single words must be string literals or keys there, no skill may recommend a planned effect, and every relative link must resolve.
+
 ## Quality checks
 
 `run_quality_check` runs timeline checks (always) and, when asked, checks of a render or an existing file. Every issue has a basis: `project` (read from the timeline), `measured` (from the file) or `heuristic` (a convention such as reading speed). Black and still stretches the timeline explains (gaps, dips to black, fades, stills) are marked as probably intended. The report is saved as JSON and Markdown; the contact sheet is for the agent or the user to look at, and the report states that the server did not review the frames.
@@ -154,6 +188,21 @@ The studio is a second way into the same tools, not a second editor.
 - **Translation** (`translate_subtitles`): cues are batched, sent with an instruction that the lines are data, and mapped back by index; lines that come back unusable keep the source text and are reported. The result is a new hidden subtitle track.
 - **Search** (`search_video_content`) is lexical over transcript segments, on-screen text and descriptions (with object lists), mapped to the current timeline.
 - Results are stored as analyses (`on_screen_text`, `scene_descriptions`) with `provenance: "ai_interpretation"`, the engine and the model's recorded licence.
+
+## Object and face detection
+
+`integrations/onnx-detect` runs two model families through ONNX Runtime (onnxruntime-node, MIT), the only optional engine loaded into the server process. It is not a dependency (about 300 MB): `loadRuntime` resolves it from `engines.detection.runtimeDir`, where `npm run setup:detection` installs a pinned version, and then through normal module resolution.
+
+- **Models are recognised by their tensors, not by name.** A single `[1,3,H,W]` input and a `[1,N,5+C]` output where N matches a stride-8/16/32 grid is YOLOX; the outputs `cls_8 … kps_32` are YuNet. Anything else is refused.
+- **Pre-processing is done by FFmpeg.** Each sampled frame is seeked, scaled to fit the model input and padded at the bottom and right (grey 114 for YOLOX, black for YuNet), then piped out as BGR24. The decoder only reorders it to CHW float32, keeping the 0–255 range both families expect.
+- **Decoding is pure and unit tested** (`decode.ts`).
+  - YOLOX: `(t + grid) × stride` for centres and `exp(t) × stride` for sizes; score = objectness × class; class-agnostic NMS at IoU 0.45, as in the reference demo.
+  - YuNet: score = √(cls × obj), the same grid decode for boxes and five landmarks, NMS at IoU 0.3.
+  - Boxes are divided by the letterbox ratio and clipped to the source frame.
+  - The output was checked against the YOLOX reference results on its sample image (bicycle 0.955, dog 0.913, truck 0.619), and on faces in OpenCV's sample portraits.
+- **`detect_objects`** samples every `interval_seconds` (widened to stay under `max_samples`). It stores an `objects` and/or `faces` analysis: one segment per detection, with label, confidence and a box in source pixels, as `ai_interpretation`. It returns per-label counts and visible ranges (`labelRanges`: samples within 1.5 intervals are joined), placed on the timeline. It also returns a detection sheet: the busiest frames with boxes drawn (`boxSheet`; tiles are padded to one size so stills of any shape can share a sheet).
+- **Search.** `search_video_content` turns objects and faces analyses into one searchable stretch per label (`labelStretches`). A run limited to some labels never replaces a full run in search.
+- **Speed.** On an Apple M5 Pro on the CPU provider, one frame takes about 50 ms with YOLOX-S at 640×640, 12 ms with YOLOX-Nano and 7 ms with YuNet, plus the FFmpeg seek and decode per frame and model. In the detection smoke test, 16 frames through both models took 4.3 s in total, including loading the models.
 
 ## Analysis
 
@@ -186,6 +235,8 @@ Results are stored per project with timestamps in source time, confidence scores
 - integrated, short-term and range loudness, and true peak
 
 It then turns the numbers into issues with severities and suggestions. For the timeline it first renders the mix to a temporary WAV. The thresholds are conventions, so the report says so.
+
+**Levels** (`normalize_audio`, `mix_audio`) measure each clip's source range with `ebur128` on the original media (identical ranges once, two at a time) and set clip or track volume; nothing is rendered. `loudnessGain` (media-engine, pure) takes the gain to the target, lowered if the true peak would pass the ceiling or the boost would pass the maximum, and says which limit applied. A track's loudness is estimated from its clips as a duration-weighted energy average (`combineLoudness`), which ignores the gate across clips; volume keyframes are not included. Gains are written only if the measured clips are unchanged when the job finishes. The engine test renders a normalised clip and measures the WAV against the prediction.
 
 ## Colour
 

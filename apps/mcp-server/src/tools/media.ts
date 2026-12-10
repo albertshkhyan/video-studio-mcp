@@ -3,9 +3,9 @@ import * as z from "zod/v4";
 import { StudioError, ensureDir } from "@video-studio/core";
 import { buildAsset, contactSheet, extractAudio, extractFrame, makeProxy, probeMedia, sampleTimes, waveform } from "@video-studio/media-engine";
 import { type Asset, LicenseInfoSchema } from "@video-studio/project-schema";
-import { frameRateFrom, licenseFrom, prepareSequence, sequenceAsset } from "../importing.js";
+import { frameRateFrom, licenseFlags, licenseFrom, prepareSequence, sequenceAsset } from "../importing.js";
 import { randomId, requireAsset } from "@video-studio/timeline";
-import { type ImageRef, Seconds, WaitSeconds, jobView, respond, sec, ticks, waitForJob } from "../util.js";
+import { ExpectedRevision, type ImageRef, Seconds, WaitSeconds, checkRevision, jobView, respond, sec, ticks, waitForJob } from "../util.js";
 import { assetView } from "../views.js";
 import { ProjectId } from "./project.js";
 import { EDIT, READ_ONLY, type ToolModule, outputPath, refreshAssetStatus, requireOnline } from "./shared.js";
@@ -179,6 +179,45 @@ Next: add_clip with the returned asset_id.`,
           draft.assets[i] = { ...fresh, importedAt: old.importedAt, ...(old.origin ? { origin: old.origin } : {}) };
         });
         return { data: { project_id, relinked: assetView(fresh), same_content: same } };
+      })
+  );
+
+  server.registerTool(
+    "set_asset_license",
+    {
+      title: "Set asset licence",
+      description:
+        "Record or correct an asset's licence and attribution (SPDX id, credit line, source URL, notes). get_license_report lists them and flags unknown, non-commercial, no-derivatives, share-alike and missing-attribution licences. Pass license: null to clear it. Undoable.",
+      inputSchema: z.strictObject({
+        project_id: ProjectId,
+        asset_ids: z.array(AssetId).min(1).max(200).describe("Assets that share this licence"),
+        license: z
+          .strictObject({
+            spdx: z.string().min(1).max(64).describe('SPDX id, e.g. "CC-BY-4.0", "CC0-1.0", "OFL-1.1" or "LicenseRef-Proprietary"'),
+            attribution: z.string().max(1000).optional().describe("Credit line required by the licence"),
+            source_url: z.string().max(2000).optional().describe("Where the file came from"),
+            notes: z.string().max(2000).optional().describe("Purchase reference, restrictions, release forms...")
+          })
+          .nullable(),
+        expected_revision: ExpectedRevision
+      }),
+      annotations: EDIT
+    },
+    async ({ project_id, asset_ids, license, expected_revision }) =>
+      respond(async () => {
+        const info = license ? licenseFrom(license) : undefined;
+        const outcome = await store.mutate(project_id, `Licence for ${asset_ids.length} asset(s)`, (draft) => {
+          checkRevision(draft, expected_revision);
+          for (const id of new Set(asset_ids)) {
+            const asset = requireAsset(draft, id);
+            if (info) asset.license = info;
+            else delete asset.license;
+          }
+        });
+        const updated = outcome.project.assets
+          .filter((a) => asset_ids.includes(a.id))
+          .map((a) => ({ asset_id: a.id, name: a.name, license: a.license ?? null, flags: licenseFlags(a.license) }));
+        return { data: { project_id, revision: outcome.project.revision, assets: updated } };
       })
   );
 

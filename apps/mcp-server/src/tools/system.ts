@@ -2,11 +2,12 @@ import { statfs } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import * as z from "zod/v4";
-import { type StudioError, describeConfig, toStudioError } from "@video-studio/core";
-import { CONTAINER_RULES, EXPORT_PRESETS, type FfmpegCapabilities } from "@video-studio/media-engine";
+import { NON_COMMERCIAL_LICENSE, type StudioError, describeConfig, toStudioError } from "@video-studio/core";
+import { CONTAINER_RULES, EXPORT_PRESETS, type FfmpegCapabilities, codecSupport } from "@video-studio/media-engine";
 import { EFFECT_CATALOG, PROJECT_SCHEMA_VERSION } from "@video-studio/project-schema";
 import { CAPTION_PRESETS } from "@video-studio/subtitle-engine";
-import { engineStatus } from "../engines.js";
+import { engineStatus, findExecutable } from "../engines.js";
+import { type LicenseFlag, licenseFlags } from "../importing.js";
 import type { Studio } from "../studio.js";
 import { SERVER_NAME, SERVER_VERSION } from "../studio.js";
 import { respond } from "../util.js";
@@ -25,12 +26,11 @@ const CORE_FILTERS: Record<string, string[]> = {
 /** Features from the roadmap that are not implemented, stated plainly. */
 const PLANNED = [
   { feature: "Narration script import from files, re-synthesising narration to fit a scene", engine: "Piper + edit planner", status: "planned" },
-  { feature: "Face / object detection with boxes, embedding-based (semantic) search, video summaries", engine: "optional local models", status: "planned" },
+  { feature: "Embedding-based (semantic) search over frames; face-aware reframing", engine: "optional local models", status: "planned" },
   { feature: "Quality checks of the result by a vision model (subjective review)", engine: "optional local models", status: "planned" },
   { feature: "Continuous speed curves (time remapping) and keyframed masks", engine: "FFmpeg", status: "planned" },
   { feature: "Object tracking that copes with scale change, rotation and occlusion", engine: "optional OpenCV adapter", status: "planned" },
   { feature: "OpenColorIO colour management (ACES, camera log transforms)", engine: "OCIO (evaluated; no FFmpeg filter in common builds; see docs/color-management.md)", status: "planned" },
-  { feature: "Mixing to a target loudness per track, audio-only normalisation tool", engine: "FFmpeg loudnorm", status: "planned" },
   { feature: "OpenTimelineIO nested stacks, image-sequence references and other editors' effects on import", engine: "OTIO", status: "planned" }
 ];
 
@@ -86,6 +86,7 @@ export const systemTools: ToolModule = (server, studio) => {
           };
         }
         if (section === "all" || section === "analysis") {
+          const detection = (await engineStatus(studio)).detection;
           data.analysis = {
             available: [
               { kind: "silence", tool: "detect_silence", provenance: "measured" },
@@ -98,9 +99,11 @@ export const systemTools: ToolModule = (server, studio) => {
               { kind: "on_screen_text", tool: "detect_text", provenance: "ai_interpretation", needs: "Tesseract (optional, Apache-2.0)" },
               { kind: "scene_descriptions", tool: "describe_scenes", provenance: "ai_interpretation", needs: "local Ollama with a vision model (optional, off by default)" },
               { kind: "motion_track", tool: "track_motion", provenance: "measured", note: "Template matching of a region; stops when the match gets weak. Check the track sheet." },
-              { kind: "speakers", tool: "detect_speakers", provenance: "ai_interpretation", needs: "sherpa-onnx with a segmentation and a speaker-embedding model (optional, configured with their licences)", then: ["rename_speakers", "search_transcript speaker", "generate_subtitles (speaker per cue)"] }
+              { kind: "speakers", tool: "detect_speakers", provenance: "ai_interpretation", needs: "sherpa-onnx with a segmentation and a speaker-embedding model (optional, configured with their licences)", then: ["rename_speakers", "search_transcript speaker", "generate_subtitles (speaker per cue)"] },
+              { kind: "objects", tool: "detect_objects", provenance: "ai_interpretation", needs: "ONNX Runtime and a YOLOX model (optional; npm run setup:detection)", what: "80 COCO categories with boxes at sampled frames", engine: detection },
+              { kind: "faces", tool: "detect_objects", provenance: "ai_interpretation", needs: "ONNX Runtime and the YuNet face model (optional; npm run setup:detection)", what: "face boxes and five landmarks at sampled frames; never identities" }
             ],
-            search: { tool: "search_video_content", over: ["transcripts", "on_screen_text", "scene_descriptions"], method: "lexical (words), not semantic" },
+            search: { tool: "search_video_content", over: ["transcripts", "on_screen_text", "scene_descriptions", "objects and faces"], method: "lexical (words), not semantic" },
             reframing: { tool: "reframe_video", aspects: ["9:16", "4:5", "1:1"], method: "a crop per shot from measured detail and motion, fixed or (motion: follow) panning within the shot; heuristic choice" },
             motion: {
               keyframes: { tool: "add_keyframe", properties: ["volume", "scale", "offset_x", "offset_y", "opacity"], interpolation: ["linear", "hold", "ease_in", "ease_out", "ease_in_out"] },
@@ -110,6 +113,7 @@ export const systemTools: ToolModule = (server, studio) => {
             },
             interchange: {
               otio: { export: "export_timeline format otio", import: "import_timeline", schemas: "Timeline.1, Track.1, Clip.1, Gap.1, Transition.1, ExternalReference.1, LinearTimeWarp.1, Marker.2", lossless_round_trip: "via metadata.video_studio" },
+              project_packages: { tools: ["export_project", "import_project"], format: "video_studio.package v1", contents: "project.json, analyses, transcripts, timeline.otio, optionally media" },
               image_sequences: { tool: "import_image_sequence", formats: ["png", "jpg", "tif", "exr", "dpx", "webp", "bmp", "tga"], storage: "converted once to lossless FFV1 .mkv in the project folder; alpha kept" },
               transparent_media: "ProRes 4444 and VP9 WebM with alpha are read with their transparency (VP8/VP9 through libvpx)",
               proxies: { tool: "generate_proxy", used_by: ["render_frame", "render_segment"], never_used_by: "render_video and measurements" }
@@ -132,6 +136,8 @@ export const systemTools: ToolModule = (server, studio) => {
             quality: { tool: "run_quality_check", checks: "timeline (gaps, short clips, upscaling, framing, frame rate, speed, gain, transitions, A/V sync, subtitles) and rendered file (export validation, stream lengths, black, frozen and blurry frames, audio)", visual_review: "contact sheet for the agent; the server does not judge the frames" },
             reports: [
               { tool: "audio_quality_report", measures: "clipping, true peak, loudness, noise floor, DC offset, channel balance, silence, level consistency", provenance: "measured; issue thresholds heuristic" },
+              { tool: "normalize_audio", measures: "EBU R128 integrated loudness and true peak per clip; sets clip or track gain to a target", provenance: "measured; the level after the change is a prediction" },
+              { tool: "mix_audio", measures: "per-track loudness from clip measurements; sets track levels, mute and solo", provenance: "measured; track loudness is an estimate (energy average of clips)" },
               { tool: "analyze_colors", measures: "exposure, contrast, black/white points, saturation, colour cast", provenance: "measured; issue rules heuristic" }
             ],
             edit_plan_strategies: [
@@ -161,6 +167,62 @@ export const systemTools: ToolModule = (server, studio) => {
         }
         if (section === "all" || section === "planned") data.planned = PLANNED;
         return { data };
+      })
+  );
+
+  server.registerTool(
+    "list_renderers",
+    {
+      title: "List renderers",
+      description: "The rendering engines this server has and what each can write on this machine: FFmpeg (every export, segment, frame and preview), with its version, build licence, hardware encoders, the encoder each codec would use, containers and optional features (burned-in captions, loudness normalisation, transparency). Also says which renderers were evaluated but are not used.",
+      inputSchema: z.strictObject({}),
+      annotations: READ_ONLY
+    },
+    async () =>
+      respond(async () => {
+        const { caps: c, error } = await caps(studio);
+        const melt = findExecutable("melt");
+        const ffmpeg = c
+          ? (() => {
+              const support = codecSupport(c.encoders);
+              return {
+                id: "ffmpeg",
+                status: "available",
+                version: c.ffmpegVersion,
+                build_license: c.license.summary,
+                used_for: ["render_video", "render_segment", "render_frame", "preview_project", "render_before_after", "audio mixdowns"],
+                hardware_acceleration: studio.config.hardwareAcceleration,
+                hardware_encoders: c.hardwareEncoders,
+                video_codecs: support.video,
+                audio_codecs: support.audio,
+                containers: Object.fromEntries(Object.entries(CONTAINER_RULES).map(([k, r]) => [k, { video: r.video, audio: r.audio, transparency: r.alpha }])),
+                features: {
+                  burned_in_captions: c.filters.has("ass"),
+                  loudness_normalisation: c.filters.has("loudnorm"),
+                  transparency: support.video.prores.available || support.video.vp9.available || support.video.png.available,
+                  time_stretch_pitch_kept: c.filters.has("atempo")
+                },
+                notes: [
+                  "The timeline compiles to one FFmpeg filter graph per render; previews use the same graph at a reduced height, so a preview shows what the export will contain.",
+                  "Hardware encoders are used with hardware: auto and fall back to software; VideoToolbox has no constant-quality mode in FFmpeg, so a bitrate is derived from the quality setting."
+                ]
+              };
+            })()
+          : { id: "ffmpeg", status: "unavailable", error: error?.toJSON() };
+        return {
+          data: {
+            renderers: [
+              ffmpeg,
+              {
+                id: "mlt",
+                status: "not used",
+                installed: Boolean(melt),
+                note: "Evaluated as a second renderer. The FFmpeg filter-graph renderer covers every timeline feature, so MLT adds no capability yet; a second renderer would read the same project format."
+              }
+            ],
+            timeline_exchange: { tool: "export_timeline", formats: ["otio", "json", "srt", "vtt", "ass"], note: "Timelines and captions for other editors; not a renderer." }
+          }
+        };
       })
   );
 
@@ -210,7 +272,7 @@ export const systemTools: ToolModule = (server, studio) => {
     "get_system_resources",
     {
       title: "System resources",
-      description: "CPU, memory, free disk space where projects and renders are stored, and the configured job limits. Check before large renders.",
+      description: "CPU, memory, free disk space where projects and renders are stored, the configured job limits and the render cache. Check before large renders.",
       inputSchema: z.strictObject({}),
       annotations: READ_ONLY
     },
@@ -232,7 +294,10 @@ export const systemTools: ToolModule = (server, studio) => {
             memory: { total_bytes: os.totalmem(), free_bytes: os.freemem() },
             disk,
             node: process.version,
-            jobs: { active: running.length, limits: { renders: studio.config.limits.maxConcurrentRenders, analyses: studio.config.limits.maxConcurrentAnalyses } }
+            jobs: { active: running.length, limits: { renders: studio.config.limits.maxConcurrentRenders, analyses: studio.config.limits.maxConcurrentAnalyses, media: studio.config.limits.maxConcurrentMediaJobs } },
+            render_cache: studio.renderCache
+              ? { ...(await studio.renderCache.usage()), limit_bytes: studio.renderCache.maxBytes, preview_chunk_seconds: studio.config.preview.chunkSeconds, holds: "rendered frames and preview chunks, by content; least recently used entries are removed past the limit" }
+              : { enabled: false }
           }
         };
       })
@@ -273,6 +338,13 @@ export const systemTools: ToolModule = (server, studio) => {
             { name: "@opentelemetry/api", license: "Apache-2.0", bundled: true },
             { name: "zod", license: "MIT", bundled: true }
           ],
+          detection: {
+            runtime: { name: "onnxruntime-node", license: "MIT", bundled: false, note: "Optional, installed separately (npm run setup:detection); loaded in-process only for detect_objects." },
+            models: (["objectModel", "faceModel"] as const).flatMap((k) => {
+              const m = studio.config.engines.detection[k];
+              return m ? [{ role: k === "objectModel" ? "objects" : "faces", file: path.basename(m.path), license: m.license, ...(m.attribution ? { attribution: m.attribution } : {}), ...(NON_COMMERCIAL_LICENSE.test(m.license) ? { non_commercial: true } : {}) }] : [];
+            })
+          },
           external_tools: [
             {
               name: "FFmpeg",
@@ -285,11 +357,34 @@ export const systemTools: ToolModule = (server, studio) => {
           ],
           paid_services: "none required"
         };
+        data.voices = studio.config.engines.piper.voices.map((v) => ({
+          voice_id: v.id,
+          license: v.license,
+          ...(v.attribution ? { attribution: v.attribution } : {}),
+          ...(NON_COMMERCIAL_LICENSE.test(v.license) ? { non_commercial: true } : {})
+        }));
         if (project_id) {
           const project = await studio.store.load(project_id);
-          data.project_media = project.assets.map((a) => ({ asset_id: a.id, name: a.name, license: a.license ?? "not recorded" }));
-          const unlicensed = project.assets.filter((a) => !a.license).length;
-          if (unlicensed) data.project_note = `${unlicensed} asset(s) have no licence recorded. Record it when importing (import_media license) before publishing.`;
+          const media = project.assets.map((a) => ({ asset_id: a.id, name: a.name, license: a.license ?? "not recorded", flags: licenseFlags(a.license) }));
+          data.project_media = media;
+          const count = (flag: LicenseFlag) => media.filter((m) => m.flags.includes(flag)).length;
+          const summary = {
+            assets: media.length,
+            unknown: count("unknown"),
+            non_commercial: count("non_commercial"),
+            no_derivatives: count("no_derivatives"),
+            share_alike: count("share_alike"),
+            attribution_missing: count("attribution_missing")
+          };
+          data.project_summary = summary;
+          const notes: string[] = [];
+          if (summary.unknown) notes.push(`${summary.unknown} asset(s) have no licence (SPDX id) recorded: treat them as not cleared. Record it with set_asset_license.`);
+          if (summary.non_commercial) notes.push(`${summary.non_commercial} asset(s) look non-commercial (NC): not usable in ads, product videos or monetised work.`);
+          if (summary.no_derivatives) notes.push(`${summary.no_derivatives} asset(s) look no-derivatives (ND): cutting, grading or overlaying them may not be allowed.`);
+          if (summary.share_alike) notes.push(`${summary.share_alike} asset(s) are share-alike (SA): check that the video may be released under the same licence.`);
+          if (summary.attribution_missing) notes.push(`${summary.attribution_missing} CC BY asset(s) have no attribution line recorded.`);
+          if (notes.length) data.project_note = notes.join(" ");
+          data.disclaimer = "Flags are read from the recorded SPDX ids; they are a checklist, not legal advice.";
         }
         return { data };
       })

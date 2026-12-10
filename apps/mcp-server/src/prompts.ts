@@ -159,7 +159,7 @@ Finish with a prioritised fix list; do not change the project without my approva
 1. get_timeline; note the speech and music tracks.
 2. audio_quality_report with timeline: true, target_lufs ${lufs}. Also run it on each speech asset (asset_id) to separate source problems from mix problems.
 3. Explain the issues in plain words, worst first. Clipping in a source cannot be undone, only softened: say so if found.
-4. Propose fixes and wait for approval: enhance_audio on speech clips (strength by noise floor: about 0.3 if the floor is below -60 dBFS, 0.6 above -50), audio_denoise for steady hiss, high_pass or equalizer for rumble or boxiness, apply_audio_ducking for music under speech, a limiter only if peaks remain.
+4. Propose fixes and wait for approval: enhance_audio on speech clips (strength by noise floor: about 0.3 if the floor is below -60 dBFS, 0.6 above -50), audio_denoise for steady hiss, high_pass or equalizer for rumble or boxiness, apply_audio_ducking for music under speech, normalize_audio (mode clips) so takes match, mix_audio to sit music about 12-18 LU under speech, a limiter only if peaks remain.
 5. Apply them, then run audio_quality_report on the timeline again and compare before/after numbers.
 6. Remind me that loudness is normalised at export (render_video loudness settings), and offer render_segment so I can listen. Do not claim it sounds better: only the measurements are known.`);
     }

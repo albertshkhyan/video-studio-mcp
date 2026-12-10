@@ -148,6 +148,29 @@ try {
   else await call("apply_effect", { project_id: P, clip_id: vo, effect: "pitch_shift", params: { semitones: 2 } }, { expectError: true, match: /rubberband/ });
   // broll.mp4 has mono audio: there is no left/right to pick.
   await call("apply_effect", { project_id: P, clip_id: broll, effect: "channels", params: { mode: "left_only" } }, { expectError: true, match: /mono/ });
+  // --- Levels: normalise, mix, and check the result by measuring the rendered mix
+  const dry = await job("normalize_audio", { project_id: P, track_ids: [V1], target_lufs: -20, dry_run: true });
+  assert.equal(dry.applied, false);
+  assert.ok(dry.clips.length >= 2, JSON.stringify(dry));
+  for (const c of dry.clips) assert.ok(c.limited_by !== "target" || Math.abs(c.result_lufs + 20) < 0.11, JSON.stringify(c));
+  const norm = await job("normalize_audio", { project_id: P, mode: "tracks", track_ids: [M], target_lufs: -23 });
+  assert.equal(norm.applied, true);
+  assert.equal(norm.tracks.length, 1);
+  assert.ok(norm.tracks[0].limited_by === "target" && Math.abs(norm.tracks[0].result_lufs + 23) < 0.11, JSON.stringify(norm.tracks));
+  await call("normalize_audio", { project_id: P, mode: "tracks", clip_ids: [talk] }, { expectError: true, match: /clip_ids only works/ });
+  await call("mix_audio", { project_id: P, tracks: [{ track_id: A2, gain_db: -3, target_lufs: -20 }] }, { expectError: true, match: /only one/ });
+  await call("mix_audio", { project_id: P, tracks: [{ track_id: A2, relative_to: { track_id: A2, offset_lu: -6 } }] }, { expectError: true, match: /itself/ });
+  const mixed = await job("mix_audio", { project_id: P, tracks: [{ track_id: A2, relative_to: { track_id: M, offset_lu: 3 } }, { track_id: V1, gain_db: -6 }] });
+  const vo2 = mixed.tracks.find((t) => t.track_id === A2);
+  assert.ok(vo2.limited_by !== "target" || Math.abs(vo2.estimated_lufs + 20) < 0.11, JSON.stringify(vo2));
+  assert.equal(mixed.tracks.find((t) => t.track_id === V1).level_db.to, -6);
+  // Solo the music and measure the rendered mix: it must be close to the -23 LUFS target.
+  const solo = (await call("mix_audio", { project_id: P, tracks: [{ track_id: M, solo: true }] })).data;
+  assert.match(solo.warnings.join(" "), /soloed/);
+  const musicOnly = await job("audio_quality_report", { project_id: P, timeline: true });
+  assert.ok(Math.abs(musicOnly.measured.integratedLufs + 23) < 1, `music mix at ${musicOnly.measured.integratedLufs} LUFS`);
+  await call("mix_audio", { project_id: P, tracks: [{ track_id: M, solo: false }] });
+
   const seg = await job("render_segment", { project_id: P, start: 0, end: 3 });
   assert.equal(seg.validation.ok, true, JSON.stringify(seg.validation));
 

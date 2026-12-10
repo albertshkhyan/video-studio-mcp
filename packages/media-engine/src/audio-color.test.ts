@@ -146,3 +146,28 @@ describe("bestWindow", () => {
     expect(bestWindow(slight, 0.3, 0.05).centred).toBe(true);
   });
 });
+
+describe("loudness levels", () => {
+  it("parses the ebur128 summary and treats the absolute gate as silence", async () => {
+    const { parseEbur128Summary } = await import("./levels.js");
+    const summary = ["Integrated loudness:", "    I:         -23.4 LUFS", "    Threshold: -33.6 LUFS", "Loudness range:", "    LRA:         6.1 LU", "True peak:", "    Peak:        -3.2 dBFS"];
+    expect(parseEbur128Summary(summary)).toEqual({ integratedLufs: -23.4, loudnessRangeLu: 6.1, truePeakDbtp: -3.2 });
+    expect(parseEbur128Summary(["    I:         -70.0 LUFS", "    Peak:       -inf dBFS"])).toEqual({ integratedLufs: null, loudnessRangeLu: null, truePeakDbtp: null });
+  });
+
+  it("chooses a gain limited by target, true peak or maximum boost", async () => {
+    const { loudnessGain } = await import("./levels.js");
+    expect(loudnessGain({ measuredLufs: -24, truePeakDbtp: -10, targetLufs: -16, ceilingDbtp: -1, maxGainDb: 12 })).toMatchObject({ gainDb: 8, limitedBy: "target", resultLufs: -16 });
+    expect(loudnessGain({ measuredLufs: -24, truePeakDbtp: -4, targetLufs: -16, ceilingDbtp: -1, maxGainDb: 12 })).toMatchObject({ gainDb: 3, limitedBy: "true_peak", resultLufs: -21 });
+    expect(loudnessGain({ measuredLufs: -40, truePeakDbtp: -30, targetLufs: -16, ceilingDbtp: -1, maxGainDb: 12 })).toMatchObject({ gainDb: 12, limitedBy: "max_gain" });
+    expect(loudnessGain({ measuredLufs: -10, truePeakDbtp: 0, targetLufs: -16, ceilingDbtp: -1, maxGainDb: 12 })).toMatchObject({ gainDb: -6, limitedBy: "target" });
+  });
+
+  it("combines loudness of stretches by energy and duration", async () => {
+    const { combineLoudness } = await import("./levels.js");
+    expect(combineLoudness([{ lufs: -20, seconds: 5 }, { lufs: -20, seconds: 1 }])).toBeCloseTo(-20, 6);
+    // Equal durations 10 LU apart: 10*log10((1 + 0.1) / 2) above the louder one.
+    expect(combineLoudness([{ lufs: -10, seconds: 2 }, { lufs: -20, seconds: 2 }])).toBeCloseTo(-10 + 10 * Math.log10(0.55), 6);
+    expect(combineLoudness([])).toBeNull();
+  });
+});

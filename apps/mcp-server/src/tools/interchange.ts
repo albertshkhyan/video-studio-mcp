@@ -7,9 +7,11 @@ import { OtioError, buildTimeline, guessFrameRate, parseOtio } from "@video-stud
 import { buildAsset } from "@video-studio/media-engine";
 import { type Asset, LicenseInfoSchema, ProjectSettingsSchema, type Rational, framesToTicks, parseRational, rationalFromNumber } from "@video-studio/project-schema";
 import { randomId, sourceFrameSize } from "@video-studio/timeline";
-import { respond } from "../util.js";
+import { exportPackage, placeMedia, readPackage } from "../packaging.js";
+import { WaitSeconds, jobView, protectedPaths, respond, waitForJob } from "../util.js";
 import { projectSummary } from "../views.js";
-import { EDIT, type ToolModule } from "./shared.js";
+import { ProjectId } from "./project.js";
+import { EDIT, type ToolModule, outputPath } from "./shared.js";
 
 const MAX_OTIO_BYTES = 50 * 1024 * 1024;
 const MAX_MEDIA_FILES = 500;
@@ -28,7 +30,7 @@ function mediaPath(url: string, otioFolder: string): string | { reason: string }
 }
 
 export const interchangeTools: ToolModule = (server, studio) => {
-  const { store, guard, ffmpeg, config } = studio;
+  const { store, guard, ffmpeg, config, jobs } = studio;
 
   server.registerTool(
     "import_timeline",
@@ -143,6 +145,116 @@ Media paths are checked against the allowed folders like import_media; relative 
             next: "Check the result with get_timeline and render_frame. Clips whose media could not be used became gaps: import those files with import_media and place them with add_clip."
           }
         };
+      })
+  );
+
+  server.registerTool(
+    "export_project",
+    {
+      title: "Export project package",
+      description: `Write the editable project to a new folder so it can be archived, moved to another machine or opened by another studio: project.json (the canonical project, every track, clip, effect and keyframe), its analyses and transcripts, timeline.otio for other editors, and video-studio-package.json listing every media file with its original path, fingerprint, size and licence. Runs as a job.
+media: "project" (default) copies media the studio made itself (narration, image-sequence conversions) and references the rest by path and fingerprint; "all" copies every media file too (a self-contained package); "none" copies no media. Proxies, renders and undo history are not included. Open a package with import_project.`,
+      inputSchema: z.strictObject({
+        project_id: ProjectId,
+        output_folder: z.string().max(4096).optional().describe("A new folder inside the allowed folders (default: the project's exports folder)"),
+        media: z.enum(["project", "all", "none"]).default("project"),
+        include_analyses: z.boolean().default(true),
+        include_transcripts: z.boolean().default(true),
+        max_media_gb: z.number().min(0.1).max(2000).default(50).describe("Refuse to copy more media than this"),
+        wait_seconds: WaitSeconds
+      }),
+      annotations: EDIT
+    },
+    async (args, ctx) =>
+      respond(async () => {
+        const project = await store.load(args.project_id);
+        const target = args.output_folder
+          ? await guard.writableFile(args.output_folder, { overwrite: false, protectedPaths: protectedPaths(project), createParent: true, label: "Output folder" })
+          : await outputPath(studio, project, { kind: "exports", baseName: `${project.name}-package`, extension: "" });
+        if (await stat(target).then(() => true, () => false)) throw new StudioError("conflict", `${target} already exists.`, "Packages go to a new folder.");
+        const analyses = args.include_analyses ? await store.listAnalyses(project.id) : [];
+        const transcripts = args.include_transcripts ? await store.listTranscripts(project.id) : [];
+        const job = jobs.submit(
+          "media",
+          `Export package of ${project.name}`,
+          async (jctx) => {
+            const out = await exportPackage(studio, project, target, {
+              media: args.media,
+              analyses,
+              transcripts,
+              maxCopyBytes: args.max_media_gb * 1e9,
+              signal: jctx.signal,
+              onProgress: (f, m) => jctx.progress(f, m)
+            });
+            const packaged = out.media.filter((m) => m.packaged).length;
+            return {
+              project_id: project.id,
+              revision: project.revision,
+              folder: out.folder,
+              manifest: out.manifest,
+              media: { packaged, referenced: out.media.length - packaged, copied_mb: Math.round(out.copiedBytes / 1e5) / 10, items: out.media.slice(0, 200) },
+              analyses: out.analyses,
+              transcripts: out.transcripts,
+              next_step:
+                packaged < out.media.length
+                  ? "Media that is only referenced must exist at the same path (or be relinked with relink_asset) where the package is opened. Use media: \"all\" for a self-contained package."
+                  : "Open it anywhere with import_project."
+            };
+          },
+          { projectId: project.id, params: { folder: target, media: args.media } }
+        );
+        return { data: jobView(await waitForJob(jobs, job.id, args.wait_seconds, ctx.mcpReq.signal)) };
+      })
+  );
+
+  server.registerTool(
+    "import_project",
+    {
+      title: "Import project package",
+      description: `Open a package written by export_project as a new project (the package is only read). Packaged media is copied into the new project's folder; other media is used from its original path if that file is inside the allowed folders and matches its fingerprint. Media that cannot be found or is outside the allowed folders is marked missing: relink it with relink_asset. Analyses and transcripts come along. The manifest and every file in the package are validated before anything is created. Runs as a job.`,
+      inputSchema: z.strictObject({
+        package_folder: z.string().min(1).max(4096).describe("Folder containing video-studio-package.json"),
+        name: z.string().min(1).max(256).optional().describe("Name of the new project (default: the packaged name)"),
+        wait_seconds: WaitSeconds
+      }),
+      annotations: EDIT
+    },
+    async (args, ctx) =>
+      respond(async () => {
+        const folder = await guard.readableDirectory(args.package_folder, "Package folder");
+        const plan = await readPackage(folder);
+        const job = jobs.submit(
+          "media",
+          `Import package ${plan.manifest.project.name}`,
+          async (jctx) => {
+            const source = plan.project;
+            const created = await store.create({ name: args.name ?? source.name, settings: source.settings, ...(source.description ? { description: source.description } : {}) });
+            const { assets, report } = await placeMedia(studio, folder, plan, created.id, { signal: jctx.signal, onProgress: (f, m) => jctx.progress(f, m) });
+            jctx.progress(0.9, "Timeline");
+            const { project } = await store.mutate(created.id, `Import package ${source.name}`, (draft) => {
+              const { id: _id, name: _name, revision: _revision, createdAt: _created, updatedAt: _updated, assets: _assets, ...content } = source;
+              Object.assign(draft, structuredClone(content));
+              draft.assets = assets;
+            });
+            for (const a of plan.analyses) await store.saveAnalysis({ ...a, projectId: project.id });
+            for (const t of plan.transcripts) await store.saveTranscript({ ...t, projectId: project.id });
+            const missing = report.filter((r) => r.status !== "online");
+            return {
+              ...projectSummary(project),
+              imported_from: folder,
+              packaged_revision: plan.manifest.project.revision,
+              media: report.slice(0, 200),
+              analyses: plan.analyses.length,
+              transcripts: plan.transcripts.length,
+              ...(plan.warnings.length ? { warnings: plan.warnings } : {}),
+              next_step: missing.length
+                ? `${missing.length} media file(s) are not usable yet: relink them with relink_asset (each entry has its original path). Then check with get_timeline and render_frame.`
+                : "Check the result with get_timeline and render_frame."
+            };
+          },
+          { params: { folder } }
+        );
+        return { data: jobView(await waitForJob(jobs, job.id, args.wait_seconds, ctx.mcpReq.signal)) };
       })
   );
 };

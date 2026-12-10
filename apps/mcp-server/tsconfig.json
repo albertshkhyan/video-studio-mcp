@@ -55,6 +55,9 @@
     },
     {
       "path": "../../integrations/sherpa-onnx"
+    },
+    {
+      "path": "../../integrations/onnx-detect"
     }
   ]
 }
