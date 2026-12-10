@@ -13,7 +13,7 @@ Tell Claude, Cursor or Codex what you want in plain English. It cuts, captions, 
 ![122 tools](https://img.shields.io/badge/tools-122-orange)
 ![Local-first](https://img.shields.io/badge/cloud-none-success)
 
-[Quick start](#-quick-start) · [What it can do](#-what-your-agent-can-do) · [Studio](#-the-studio) · [CLI](#-command-line) · [Configuration](#configuration) · [Roadmap](ROADMAP.md)
+[See it in action](#-see-it-in-action) · [Quick start](#-quick-start) · [What it can do](#-what-your-agent-can-do) · [Studio](#-the-studio) · [CLI](#-command-line) · [Configuration](#configuration) · [Roadmap](ROADMAP.md)
 
 </div>
 
@@ -22,6 +22,35 @@ Tell Claude, Cursor or Codex what you want in plain English. It cuts, captions, 
 > *"Import ~/Movies/interview.mov, cut every pause over half a second, add TikTok-style captions and export it for YouTube and Shorts."*
 
 Your agent turns that into a **saved, multi-track project**. It shows you a cut list to approve, checks frames around the cuts, and hands back a validated export. Your source footage is never touched.
+
+<p align="center">
+  <img src="docs/media/studio.gif" alt="The browser studio: scrubbing through transitions, the agent applies a black-and-white effect over MCP and it appears live, then Undo in the studio reverts it" width="900">
+  <br>
+  <sub>The browser studio. The agent applies an effect over MCP, the change appears live, and Undo in the studio reverts it.</sub>
+</p>
+
+## 🎥 See it in action
+
+These clips were edited and rendered with video-studio-mcp's own tools, from footage generated with FFmpeg.
+
+<table>
+  <tr>
+    <td align="center" width="34%">
+      <img src="docs/media/captions.gif" alt="Vertical short with big uppercase captions; the spoken word is highlighted in yellow" width="260"><br>
+      <b>Captions from speech</b><br>
+      <sub><code>transcribe_audio</code> → <code>generate_subtitles</code> with the <code>shorts</code> preset, burned in. Word timings come from whisper.cpp.</sub>
+    </td>
+    <td align="center">
+      <img src="docs/media/reframe.gif" alt="A 16:9 clip of a moving ball next to its 9:16 reframe, where the crop pans to follow the ball" width="520"><br>
+      <b>16:9 → 9:16 with a crop that follows the action</b><br>
+      <sub><code>reframe_video</code> with <code>motion: "follow"</code>: motion is measured per column and the crop pans on eased keyframes. Both halves were rendered by the tool; the side-by-side layout was added with FFmpeg.</sub>
+      <br><br>
+      <img src="docs/media/transitions.gif" alt="Four shots joined by a circle reveal, a push and a zoom transition" width="520"><br>
+      <b>Transitions</b><br>
+      <sub><code>add_transition</code>: <code>circle_open</code>, <code>push_left</code> and <code>zoom</code>, rendered with the <code>gif</code> export preset.</sub>
+    </td>
+  </tr>
+</table>
 
 ## Why video-studio-mcp?
 
