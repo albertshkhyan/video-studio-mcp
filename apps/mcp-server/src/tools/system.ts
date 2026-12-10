@@ -23,9 +23,10 @@ const CORE_FILTERS: Record<string, string[]> = {
 
 /** Features from the roadmap that are not implemented, stated plainly. */
 const PLANNED = [
-  { feature: "Subtitle translation, speaker diarization", engine: "optional adapters", status: "planned" },
+  { feature: "Speaker diarization", engine: "optional adapter", status: "planned" },
   { feature: "Narration sync to scenes, script import from files", engine: "Piper + edit planner", status: "planned" },
-  { feature: "Face / object detection, OCR, semantic search, summaries", engine: "optional local models", status: "planned" },
+  { feature: "Face / object detection with boxes, embedding-based (semantic) search, video summaries", engine: "optional local models", status: "planned" },
+  { feature: "Quality checks of the result by a vision model (subjective review)", engine: "optional local models", status: "planned" },
   { feature: "Reframing that pans within a shot to follow a moving subject", engine: "keyframed position + optional vision adapter", status: "planned" },
   { feature: "OpenColorIO colour management (ACES, camera log transforms)", engine: "OCIO (evaluated; no FFmpeg filter in common builds; see docs/color-management.md)", status: "planned" },
   { feature: "Mixing to a target loudness per track, audio-only normalisation tool", engine: "FFmpeg loudnorm", status: "planned" },
@@ -93,8 +94,13 @@ export const systemTools: ToolModule = (server, studio) => {
               { kind: "frozen_frames", tool: "detect_frozen_frames", provenance: "measured" },
               { kind: "loudness", tool: "analyze_audio", provenance: "measured" },
               { kind: "blurry_frames", tool: "detect_blurry_frames", provenance: "measured", note: "Scores are measured; what counts as blurry is relative to the asset's sharp parts." },
-              { kind: "beats", tool: "detect_beats", provenance: "measured", note: "Tempo and beat grid are estimates from the signal; check on music with tempo changes." }
+              { kind: "beats", tool: "detect_beats", provenance: "measured", note: "Tempo and beat grid are estimates from the signal; check on music with tempo changes." },
+              { kind: "on_screen_text", tool: "detect_text", provenance: "ai_interpretation", needs: "Tesseract (optional, Apache-2.0)" },
+              { kind: "scene_descriptions", tool: "describe_scenes", provenance: "ai_interpretation", needs: "local Ollama with a vision model (optional, off by default)" }
             ],
+            search: { tool: "search_video_content", over: ["transcripts", "on_screen_text", "scene_descriptions"], method: "lexical (words), not semantic" },
+            reframing: { tool: "reframe_video", aspects: ["9:16", "4:5", "1:1"], method: "one fixed crop per shot from measured detail and motion; heuristic choice" },
+            quality: { tool: "run_quality_check", checks: "timeline (gaps, short clips, upscaling, framing, frame rate, speed, gain, transitions, A/V sync, subtitles) and rendered file (export validation, stream lengths, black, frozen and blurry frames, audio)", visual_review: "contact sheet for the agent; the server does not judge the frames" },
             reports: [
               { tool: "audio_quality_report", measures: "clipping, true peak, loudness, noise floor, DC offset, channel balance, silence, level consistency", provenance: "measured; issue thresholds heuristic" },
               { tool: "analyze_colors", measures: "exposure, contrast, black/white points, saturation, colour cast", provenance: "measured; issue rules heuristic" }
@@ -115,6 +121,7 @@ export const systemTools: ToolModule = (server, studio) => {
           data.speech = {
             transcription: { ...engines.transcription, tools: ["transcribe_audio", "get_transcript", "search_transcript", "generate_subtitles", "remove_fillers"], provenance: "ai_interpretation" },
             narration: { ...engines.narration, tools: ["list_voices", "generate_narration"] },
+            translation: { tool: "translate_subtitles", needs: "local Ollama with a text model (optional, off by default)", provenance: "ai_interpretation", models: "list_available_models" },
             captions: {
               presets: CAPTION_PRESETS.map((p) => ({ id: p.id, name: p.name, description: p.description })),
               burn_in: c ? (c.filters.has("ass") ? "available" : "unavailable: this FFmpeg has no libass 'ass' filter") : "unknown",

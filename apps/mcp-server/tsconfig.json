@@ -36,7 +36,16 @@
       "path": "../../integrations/piper"
     },
     {
+      "path": "../../integrations/tesseract"
+    },
+    {
+      "path": "../../integrations/ollama"
+    },
+    {
       "path": "../../packages/visual-qa"
+    },
+    {
+      "path": "../../packages/ai-analysis"
     }
   ]
 }

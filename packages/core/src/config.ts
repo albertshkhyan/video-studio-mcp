@@ -86,11 +86,35 @@ export const ConfigFileSchema = z.strictObject({
             .default([]),
           timeoutMs: z.number().int().min(10_000).default(30 * 60_000)
         })
-        .default({ path: "piper", voices: [], timeoutMs: 30 * 60_000 })
+        .default({ path: "piper", voices: [], timeoutMs: 30 * 60_000 }),
+      tesseract: z
+        .strictObject({
+          /** Tesseract OCR binary (Apache-2.0), used by detect_text. */
+          path: z.string().default("tesseract"),
+          /** Tesseract language codes joined with "+", e.g. "eng" or "eng+deu". */
+          languages: z.string().regex(/^[a-z_]{3,16}(\+[a-z_]{3,16})*$/i).default("eng"),
+          timeoutMs: z.number().int().min(1000).default(60_000)
+        })
+        .default({ path: "tesseract", languages: "eng", timeoutMs: 60_000 }),
+      ollama: z
+        .strictObject({
+          /** Off unless turned on: scene descriptions and subtitle translation talk to a local Ollama server. */
+          enabled: z.boolean().default(false),
+          /** Must be a loopback address: the server never sends frames or text off this machine. */
+          url: z.string().max(200).default("http://127.0.0.1:11434"),
+          /** Vision-capable model for describe_scenes. Record its licence (check the model card). */
+          visionModel: z.strictObject({ name: z.string().min(1).max(128), license: z.string().min(1).max(128) }).optional(),
+          /** Text model for translate_subtitles. */
+          textModel: z.strictObject({ name: z.string().min(1).max(128), license: z.string().min(1).max(128) }).optional(),
+          timeoutMs: z.number().int().min(5000).default(180_000)
+        })
+        .default({ enabled: false, url: "http://127.0.0.1:11434", timeoutMs: 180_000 })
     })
     .default({
       whisper: { path: "whisper-cli", language: "auto", threads: 4, timeoutMs: 2 * 60 * 60_000 },
-      piper: { path: "piper", voices: [], timeoutMs: 30 * 60_000 }
+      piper: { path: "piper", voices: [], timeoutMs: 30 * 60_000 },
+      tesseract: { path: "tesseract", languages: "eng", timeoutMs: 60_000 },
+      ollama: { enabled: false, url: "http://127.0.0.1:11434", timeoutMs: 180_000 }
     })
 });
 export type ConfigFile = z.infer<typeof ConfigFileSchema>;
@@ -114,8 +138,21 @@ export const ENV_OVERRIDES = {
   VIDEO_STUDIO_LOG_LEVEL: "error | warn | info | debug",
   VIDEO_STUDIO_WHISPER: "whisper.cpp CLI binary",
   VIDEO_STUDIO_WHISPER_MODEL: "whisper.cpp ggml model file",
-  VIDEO_STUDIO_PIPER: "Piper binary"
+  VIDEO_STUDIO_PIPER: "Piper binary",
+  VIDEO_STUDIO_TESSERACT: "Tesseract OCR binary"
 } as const;
+
+/** Loopback hosts an optional AI server may live on. */
+export function isLoopbackUrl(value: string): boolean {
+  try {
+    const u = new URL(value);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    if (u.username || u.password) return false;
+    return u.hostname === "localhost" || u.hostname === "[::1]" || u.hostname === "::1" || /^127(\.\d{1,3}){3}$/.test(u.hostname);
+  } catch {
+    return false;
+  }
+}
 
 function expandHome(p: string): string {
   if (p === "~") return homedir();
@@ -204,11 +241,18 @@ export function loadConfig(options: LoadConfigOptions = {}): StudioConfig {
   const voices = piper.voices.map((v) => ({ ...v, model: resolveFrom(baseDir, v.model) }));
   for (const v of voices) if (!existsSync(v.model)) warnings.push(`Piper voice "${v.id}" model not found: ${v.model}.`);
   const binary = (p: string) => (p.includes("/") || p.includes("\\") ? resolveFrom(baseDir, p) : p);
+  const ollama = { ...file.engines.ollama };
+  if (ollama.enabled && !isLoopbackUrl(ollama.url)) {
+    warnings.push(`engines.ollama.url must be a loopback address (http://127.0.0.1:11434); "${ollama.url}" was refused and Ollama is disabled.`);
+    ollama.enabled = false;
+  }
 
   return {
     engines: {
       whisper: { ...whisper, path: env.VIDEO_STUDIO_WHISPER ?? binary(whisper.path), ...(whisperModel ? { model: whisperModel } : {}) },
-      piper: { ...piper, path: env.VIDEO_STUDIO_PIPER ?? binary(piper.path), voices }
+      piper: { ...piper, path: env.VIDEO_STUDIO_PIPER ?? binary(piper.path), voices },
+      tesseract: { ...file.engines.tesseract, path: env.VIDEO_STUDIO_TESSERACT ?? binary(file.engines.tesseract.path) },
+      ollama
     },
     dataDir,
     allowedRoots: [...new Set(realRoots)],
@@ -239,7 +283,14 @@ export function describeConfig(config: StudioConfig): Record<string, unknown> {
     logLevel: config.logLevel,
     engines: {
       whisper: { path: config.engines.whisper.path, model: config.engines.whisper.model ?? null, language: config.engines.whisper.language },
-      piper: { path: config.engines.piper.path, voices: config.engines.piper.voices.map((v) => ({ id: v.id, license: v.license, language: v.language })) }
+      piper: { path: config.engines.piper.path, voices: config.engines.piper.voices.map((v) => ({ id: v.id, license: v.license, language: v.language })) },
+      tesseract: { path: config.engines.tesseract.path, languages: config.engines.tesseract.languages },
+      ollama: {
+        enabled: config.engines.ollama.enabled,
+        url: config.engines.ollama.url,
+        visionModel: config.engines.ollama.visionModel ?? null,
+        textModel: config.engines.ollama.textModel ?? null
+      }
     },
     warnings: config.warnings
   };

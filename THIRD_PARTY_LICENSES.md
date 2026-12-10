@@ -31,6 +31,8 @@ video-studio-mcp is licensed under Apache-2.0. This file lists what it depends o
 | OpenColorIO | BSD-3-Clause | Evaluated, not used yet (see [docs/color-management.md](docs/color-management.md)). |
 | whisper.cpp (`whisper-cli`) | MIT | Optional transcription. Started as a separate process. |
 | Piper (`piper`, from [OHF-Voice/piper1-gpl](https://github.com/OHF-Voice/piper1-gpl)) | GPL-3.0 | Optional narration. Started as a separate process, never linked or bundled. The archived original, rhasspy/piper, was MIT; the same command-line contract works with both. |
+| Tesseract OCR (`tesseract`, 5.x) | Apache-2.0 | Optional on-screen text recognition. Started as a separate process on frames the server extracts. Its language data (tessdata) is also Apache-2.0. |
+| Ollama | MIT | Optional local model server for scene descriptions and subtitle translation. Reached over HTTP on the loopback interface only; off by default. Nothing is bundled. |
 
 Common FFmpeg builds (for example Homebrew's) are compiled with `--enable-gpl` because they include libx264/libx265. Running such a binary as a separate program does not change this project's licence. If you **redistribute** an FFmpeg binary together with this project, its licence obligations apply to that binary.
 
@@ -42,4 +44,5 @@ No media, fonts, LUTs or AI models are bundled. Record the licence of imported m
 
 - **Whisper models:** OpenAI's Whisper weights are MIT; the ggml conversions used by whisper.cpp are published under the same licence. Transcripts are your data.
 - **Piper voices:** every voice model has its own licence, set by its training dataset (for example CC0, CC-BY or research-only terms). The server refuses a voice that is not configured, and each configured voice must state its licence (`engines.piper.voices[].license`). That licence and the attribution are written onto every narration asset, so `get_license_report` shows them. Check a voice's model card before commercial use.
+- **Models run through Ollama:** each model has its own licence, and some popular ones are not open source. The config requires `{name, license}` for each model, and the licence is written into every analysis it produces. Checked with `ollama show` for the models used in testing: Qwen3 and Qwen3.5 (`qwen3:4b-instruct`, `qwen3.5:9b`) are Apache-2.0; Gemma (`gemma3`) is under the Gemma Terms of Use, which carry use restrictions; Llama models carry the Llama community licences, which have their own restrictions. Check a model's licence before commercial use.
 - **Fonts for captions:** captions use fonts installed on your system, through libass. Check the font's licence before publishing burned-in captions.

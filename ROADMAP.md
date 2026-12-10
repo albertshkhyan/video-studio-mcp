@@ -35,14 +35,18 @@ Moved to later milestones: subtitle translation and speaker diarization (optiona
 
 Moved to later milestones: OpenColorIO effect (when FFmpeg builds include it), per-track loudness mixing and a dedicated normalisation tool.
 
-## 0.4: Smarter editing
+## 0.4: Smarter editing (done)
 
-- Plan strategies: jump cuts, highlights, short-form cutdowns, repeated-take removal, B-roll suggestions, alternative versions
-- Reframing horizontal to vertical, with subject tracking through an optional vision adapter
-- Optional local AI analysis (faces, objects, OCR, scene description, semantic search), stored as `ai_interpretation` and kept apart from measurements
-- Subtitle translation and speaker diarization through optional adapters; narration synced to scenes
-- Visual QA pipeline: subtitle overflow, unexpected gaps, broken transitions, A/V sync, with machine- and human-readable reports
+- Quality checks (`run_quality_check`): timeline checks (media status, gaps, short clips, upscaling, framing, frame rate, speed, gain, transitions, A/V sync, subtitle timing, reading speed, overflow and safe area) and, on a render or file, export validation, stream lengths, black, frozen and blurry frames (with intended black told apart) and audio. JSON and Markdown reports and a contact sheet for the agent to look at. The server never claims a visual review it did not do.
+- Blur detection (`detect_blurry_frames`), relative to the asset's own sharp parts.
+- Plan strategies: `jump_cuts` (pauses between words, checked against measured silence), `remove_repeated_takes` (keeps the last take), `highlights` (scored moments kept in order to a target length, for highlight reels and short-form cut-downs), several lengths at once (`generate_edit_alternatives`), and `suggest_broll`.
+- Plans record a content fingerprint, so undo back to the state a plan was made for keeps it valid.
+- `reframe_video` to 9:16, 4:5 or 1:1 on a copy of the project: one crop per shot from measured detail and motion, with a crop map to check.
+- Optional local AI analysis, stored as `ai_interpretation`: on-screen text with Tesseract (`detect_text`), scene descriptions with a local vision model through Ollama (`describe_scenes`, off by default, loopback only), subtitle translation with a local text model (`translate_subtitles`), lexical search over transcripts, on-screen text and descriptions (`search_video_content`), and `list_available_models` with recorded licences.
 
+Moved to later milestones: crops that pan within a shot (needs keyframed position), face and object detection with boxes, embedding-based semantic search and summaries, speaker diarization, narration synced to scenes, subjective quality review by a vision model.
+
+## 0.5: Studio and interchange
 ## 0.5: Studio and interchange
 
 - React studio (`apps/studio`): media library, monitors, multi-track timeline, inspector, plan approval, render queue. It uses the same project store and services; no timeline logic lives in the frontend.
@@ -50,3 +54,4 @@ Moved to later milestones: OpenColorIO effect (when FFmpeg builds include it), p
 - Wipes, slides, zoom transitions, speed ramps, masks and motion tracking
 - Integration contracts for motion-graphics-mcp, Blender renders and Demo Pilot submissions (artifact manifests, not tight coupling)
 - CLI (`apps/cli`) for scripted renders
+- Keyframed position and scale (moving reframes, Ken Burns), speaker diarization, narration synced to scenes

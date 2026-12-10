@@ -152,6 +152,9 @@ export async function runAnalysis(
       if (!asset.media.hasAudio) throw new StudioError("unsupported", `"${asset.name}" has no audio to analyse.`);
       output = await measureLoudness(ffmpeg, asset, ctx);
       break;
+    case "on_screen_text":
+    case "scene_descriptions":
+      throw new StudioError("invalid_input", `${kind} comes from an optional AI engine, not a measurement.`, kind === "on_screen_text" ? "Use detect_text." : "Use describe_scenes.");
   }
   const result: AnalysisResult = {
     id: randomId("analysis"),

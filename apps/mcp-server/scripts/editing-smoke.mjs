@@ -4,12 +4,16 @@
  *
  * The transcript-based strategies (repeated takes, keyword highlights, B-roll
  * matching) also run when whisper-cli, a ggml model and macOS `say` exist.
+ * OCR runs when Tesseract and an FFmpeg with drawtext exist; scene
+ * descriptions and subtitle translation when a local Ollama server has an
+ * Apache-2.0 vision model (qwen3.5) and text model (qwen3) pulled. The smoke
+ * enables Ollama in a temporary config; the server's default keeps it off.
  *
  *   npm run build && npm run fixtures && npm run smoke:editing [-- --keep]
  */
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/client";
@@ -43,6 +47,34 @@ const expand = (p) => (p?.startsWith("~/") ? path.join(homedir(), p.slice(2)) : 
 const whisperModel = expand(process.env.VIDEO_STUDIO_WHISPER_MODEL ?? localConfig.engines?.whisper?.model);
 const speech = !!whisperModel && existsSync(whisperModel) && has("whisper-cli") && has("say");
 const ffmpegBin = process.env.VIDEO_STUDIO_FFMPEG ?? (existsSync("/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg") ? "/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg" : "ffmpeg");
+const drawtext = execFileSync(ffmpegBin, ["-hide_banner", "-filters"], { encoding: "utf8" }).split("\n").some((l) => / drawtext +V->V/.test(l));
+const ocr = has("tesseract") && drawtext;
+// Optional local models: only Apache-2.0 ones are used here (licences checked with `ollama show`).
+let ollamaModels = [];
+try {
+  const tags = await (await fetch("http://127.0.0.1:11434/api/tags", { signal: AbortSignal.timeout(2000) })).json();
+  ollamaModels = (tags.models ?? []).map((m) => m.name);
+} catch {
+  // not running
+}
+const visionModel = ["qwen3.5:9b", "qwen3.5:9b-q4_K_M"].find((m) => ollamaModels.includes(m));
+const textModel = ["qwen3:4b-instruct", "qwen3.5:9b"].find((m) => ollamaModels.includes(m));
+const smokeConfig = path.join(work, "smoke-config.json");
+writeFileSync(
+  smokeConfig,
+  JSON.stringify({
+    ...(localConfig.ffmpegPath ? { ffmpegPath: localConfig.ffmpegPath, ffprobePath: localConfig.ffprobePath } : {}),
+    engines: {
+      ...(whisperModel ? { whisper: { model: whisperModel } } : {}),
+      ollama: {
+        enabled: Boolean(visionModel && textModel),
+        url: "http://127.0.0.1:11434",
+        ...(visionModel ? { visionModel: { name: visionModel, license: "Apache-2.0" } } : {}),
+        ...(textModel ? { textModel: { name: textModel, license: "Apache-2.0" } } : {})
+      }
+    }
+  })
+);
 // B-roll whose file name says what it shows.
 copyFileSync(path.join(fixtures, "soft.mp4"), path.join(work, "pricing-chart.mp4"));
 
@@ -54,6 +86,7 @@ await client.connect(
     env: {
       ...getDefaultEnvironment(),
       ...(process.env.VIDEO_STUDIO_FFMPEG ? { VIDEO_STUDIO_FFMPEG: process.env.VIDEO_STUDIO_FFMPEG } : {}),
+      VIDEO_STUDIO_CONFIG: smokeConfig,
       VIDEO_STUDIO_ROOTS: [fixtures, work].join(path.delimiter),
       VIDEO_STUDIO_DATA_DIR: path.join(work, "data"),
       VIDEO_STUDIO_LOG_LEVEL: "warn"
@@ -79,7 +112,7 @@ async function call(name, args = {}, { expectError = false, match } = {}) {
 }
 const job = async (name, args) => {
   const r = await call(name, { ...args, wait_seconds: 55 });
-  assert.equal(r.data.status, "succeeded", `${name}: ${r.text.slice(0, 1500)}`);
+  assert.equal(r.data.status, "succeeded", `${name}: ${r.text.slice(0, 3000)}`);
   return { result: r.data.result, content: r.content };
 };
 
@@ -247,6 +280,56 @@ try {
     const brw = (await call("suggest_broll", { project_id: P3, min_shot_seconds: 4, cover_seconds: 2 })).data;
     assert.ok(brw.suggestions.some((x) => x.candidates[0]?.matched_terms.includes("pricing")), JSON.stringify(brw.suggestions));
   } else console.error("   (transcript-based strategies skipped: whisper-cli, a model or `say` missing)");
+
+  // --- Optional AI analysis
+  const models = (await call("list_available_models")).data;
+  assert.equal(models.ollama.enabled, Boolean(visionModel && textModel));
+  assert.equal(models.ocr.available, has("tesseract"));
+  if (ocr) {
+    const font = ["/System/Library/Fonts/Supplemental/Arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"].find((f) => existsSync(f));
+    const fontArg = font ? `fontfile=${font}:` : "";
+    execFileSync(ffmpegBin, [
+      "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=0x202830:s=1280x720:r=30:d=6",
+      "-vf", `drawtext=${fontArg}text='Login screen':fontsize=96:fontcolor=white:x=(w-tw)/2:y=(h-th)/2:enable='lt(t,3)',drawtext=${fontArg}text='Pricing plans':fontsize=96:fontcolor=white:x=(w-tw)/2:y=(h-th)/2:enable='gte(t,3)',format=yuv420p`,
+      "-c:v", "libx264", "-preset", "veryfast", path.join(work, "slides.mp4")
+    ]);
+    const slides = (await call("import_media", { project_id: P4, paths: [path.join(work, "slides.mp4")] })).data.imported[0].asset_id;
+    await call("add_clip", { project_id: P4, track_id: R1, asset_id: slides, start: 6 });
+    const text = (await job("detect_text", { project_id: P4, asset_id: slides, interval_seconds: 1 })).result;
+    console.error(`   OCR: ${text.segments.map((x) => `${x.start}-${x.end}s "${x.text}"`).join("; ")}`);
+    assert.equal(text.provenance, "ai_interpretation");
+    assert.ok(text.segments.some((x) => /login screen/i.test(x.text) && x.start === 0 && x.end === 3), JSON.stringify(text.segments));
+    assert.ok(text.segments.some((x) => /pricing plans/i.test(x.text) && x.start === 3), JSON.stringify(text.segments));
+    const found = (await call("search_video_content", { project_id: P4, query: "pricing plans" })).data;
+    assert.equal(found.hits[0].source, "on_screen_text");
+    assert.equal(found.hits[0].timeline[0].start, 9, JSON.stringify(found.hits[0]));
+  } else console.error("   (OCR skipped: tesseract or an FFmpeg with drawtext missing)");
+
+  if (visionModel && textModel) {
+    const desc = await call("describe_scenes", { project_id: P4, asset_id: imp4[0].asset_id, wait_seconds: 55 });
+    let d = desc.data;
+    while (d.status === "queued" || d.status === "running") d = (await call("get_render_status", { job_id: d.job_id, wait_seconds: 50 })).data;
+    assert.equal(d.status, "succeeded", JSON.stringify(d).slice(0, 800));
+    console.error(`   descriptions (${visionModel}): ${d.result.shots.map((x) => `${x.start}-${x.end}s ${x.description} [${x.objects.join(", ")}]`).join(" | ")}`);
+    assert.ok(d.result.shots.length >= 2 && d.result.shots.every((x) => x.description.length > 5));
+    const word = d.result.shots[0].objects[0] ?? d.result.shots[0].description.split(/\s+/).find((w) => w.length > 4);
+    const byDesc = (await call("search_video_content", { project_id: P4, query: word, sources: ["description"] })).data;
+    assert.ok(byDesc.hits.length >= 1 && byDesc.hits[0].source === "description", JSON.stringify(byDesc));
+
+    const tr = await call("translate_subtitles", { project_id: P, track_id: S1, target_language: "German", wait_seconds: 55 });
+    let t = tr.data;
+    while (t.status === "queued" || t.status === "running") t = (await call("get_render_status", { job_id: t.job_id, wait_seconds: 50 })).data;
+    assert.equal(t.status, "succeeded", JSON.stringify(t).slice(0, 800));
+    console.error(`   translation (${textModel}): ${t.result.sample.map((x) => `"${x.source}" -> "${x.translated}"`).join("; ")}`);
+    assert.equal(t.result.cues, 2);
+    assert.ok(t.result.translated >= 1);
+    const tl = (await call("get_timeline", { project_id: P })).data;
+    const german = tl.tracks.find((x) => x.track_id === t.result.track_id);
+    assert.ok(german && (german.hidden === true || german.flags?.hidden === true), JSON.stringify(german ?? tl.tracks.map((x) => x.name)));
+  } else {
+    await call("describe_scenes", { project_id: P4, asset_id: imp4[0].asset_id }, { expectError: true, match: /Ollama adapter is off|No vision model/ });
+    console.error("   (scene descriptions and translation skipped: no local Ollama with qwen3.5 / qwen3)");
+  }
 
   console.error(`\nEditing smoke test passed (${step} tool calls). Work dir: ${work}`);
 } finally {

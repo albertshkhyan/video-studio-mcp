@@ -23,10 +23,19 @@
       "path": "packages/visual-qa"
     },
     {
+      "path": "packages/ai-analysis"
+    },
+    {
       "path": "integrations/whisper"
     },
     {
       "path": "integrations/piper"
+    },
+    {
+      "path": "integrations/tesseract"
+    },
+    {
+      "path": "integrations/ollama"
     },
     {
       "path": "apps/mcp-server"

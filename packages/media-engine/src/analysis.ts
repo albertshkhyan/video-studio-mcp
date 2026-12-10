@@ -187,12 +187,17 @@ export async function measureLoudness(ffmpeg: Ffmpeg, asset: Asset, ctx: RunCtx 
   };
 }
 
-export function segmentsToSeconds(segments: readonly AnalysisSegment[]): Array<{ start: number; end: number; confidence: number; value?: number }> {
+export function segmentsToSeconds(
+  segments: readonly AnalysisSegment[]
+): Array<{ start: number; end: number; confidence: number; value?: number; label?: string; text?: string; items?: string[] }> {
   return segments.map((s) => ({
     start: Number((s.start / TICKS_PER_SECOND).toFixed(3)),
     end: Number((s.end / TICKS_PER_SECOND).toFixed(3)),
     confidence: Number(s.confidence.toFixed(3)),
-    ...(s.value !== undefined ? { value: Number(s.value.toFixed(3)) } : {})
+    ...(s.value !== undefined ? { value: Number(s.value.toFixed(3)) } : {}),
+    ...(s.label !== undefined && s.label !== "cut" && s.label !== "beat" && !(s.text ?? "").startsWith(s.label) ? { label: s.label } : {}),
+    ...(s.text !== undefined ? { text: s.text } : {}),
+    ...(s.items?.length ? { items: [...s.items] } : {})
   }));
 }
 

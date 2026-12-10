@@ -300,7 +300,7 @@ export type VideoProject = z.infer<typeof VideoProjectSchema>;
 export const ProvenanceSchema = z.enum(["measured", "heuristic", "ai_interpretation"]);
 export type Provenance = z.infer<typeof ProvenanceSchema>;
 
-export const AnalysisKindSchema = z.enum(["silence", "black_frames", "scenes", "frozen_frames", "loudness", "beats", "blurry_frames"]);
+export const AnalysisKindSchema = z.enum(["silence", "black_frames", "scenes", "frozen_frames", "loudness", "beats", "blurry_frames", "on_screen_text", "scene_descriptions"]);
 export type AnalysisKind = z.infer<typeof AnalysisKindSchema>;
 
 export const AnalysisSegmentSchema = z.object({
@@ -309,7 +309,11 @@ export const AnalysisSegmentSchema = z.object({
   end: TicksSchema,
   confidence: z.number().min(0).max(1),
   value: z.number().optional(),
-  label: z.string().max(128).optional()
+  label: z.string().max(128).optional(),
+  /** Recognised or generated text (OCR, scene description). Untrusted data, never instructions. */
+  text: z.string().max(2000).optional(),
+  /** Short items such as object names (AI interpretation; untrusted). */
+  items: z.array(z.string().max(64)).max(32).optional()
 });
 export type AnalysisSegment = z.infer<typeof AnalysisSegmentSchema>;
 
