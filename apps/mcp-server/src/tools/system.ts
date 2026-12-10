@@ -268,7 +268,7 @@ export const systemTools: ToolModule = (server, studio) => {
     "get_system_resources",
     {
       title: "System resources",
-      description: "CPU, memory, free disk space where projects and renders are stored, and the configured job limits. Check before large renders.",
+      description: "CPU, memory, free disk space where projects and renders are stored, the configured job limits and the render cache. Check before large renders.",
       inputSchema: z.strictObject({}),
       annotations: READ_ONLY
     },
@@ -290,7 +290,10 @@ export const systemTools: ToolModule = (server, studio) => {
             memory: { total_bytes: os.totalmem(), free_bytes: os.freemem() },
             disk,
             node: process.version,
-            jobs: { active: running.length, limits: { renders: studio.config.limits.maxConcurrentRenders, analyses: studio.config.limits.maxConcurrentAnalyses } }
+            jobs: { active: running.length, limits: { renders: studio.config.limits.maxConcurrentRenders, analyses: studio.config.limits.maxConcurrentAnalyses, media: studio.config.limits.maxConcurrentMediaJobs } },
+            render_cache: studio.renderCache
+              ? { ...(await studio.renderCache.usage()), limit_bytes: studio.renderCache.maxBytes, preview_chunk_seconds: studio.config.preview.chunkSeconds, holds: "rendered frames and preview chunks, by content; least recently used entries are removed past the limit" }
+              : { enabled: false }
           }
         };
       })

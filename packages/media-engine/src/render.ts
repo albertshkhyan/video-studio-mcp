@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { copyFile, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { StudioError } from "@video-studio/core";
 import { type Ticks, type VideoProject, TICKS_PER_SECOND, snapToFrame } from "@video-studio/project-schema";
 import { projectDuration } from "@video-studio/timeline";
+import { type RenderCache, renderKey } from "./cache.js";
 import { prepareBurnIn } from "./captions.js";
 import { type CompileRange, compileProject } from "./compile.js";
 import type { Ffmpeg, FfmpegCapabilities } from "./ffmpeg.js";
@@ -308,8 +309,9 @@ export async function renderFrame(
   output: string,
   maxHeight?: number,
   signal?: AbortSignal,
-  proxies?: ReadonlyMap<string, { path: string; width: number; height: number }>
-): Promise<{ output: string; width: number; height: number }> {
+  proxies?: ReadonlyMap<string, { path: string; width: number; height: number }>,
+  cache?: RenderCache
+): Promise<{ output: string; width: number; height: number; cached: boolean }> {
   const frame = Math.round((TICKS_PER_SECOND * project.settings.frameRate.den) / project.settings.frameRate.num);
   // The frame showing at `at`: a window that starts between two frames can miss both.
   const start = snapToFrame(at, project.settings.frameRate, "floor");
@@ -317,13 +319,24 @@ export async function renderFrame(
   const captions = await prepareBurnIn(ffmpeg, project, range);
   try {
     const compiled = compileProject(project, { video: true, audio: false, range, ...(maxHeight ? { maxHeight } : {}), ...(captions.files.length ? { burnIn: captions.files } : {}), ...(proxies?.size ? { proxies } : {}) }, ffmpeg);
+    const jpeg = output.endsWith(".jpg") || output.endsWith(".jpeg");
+    const ext = jpeg ? "jpg" : "png";
+    const key = cache
+      ? await renderKey({ kind: "frame", project, inputArgs: compiled.inputArgs, filterComplex: compiled.filterComplex, burnIn: captions.files, outputArgs: { ext, q: jpeg ? 2 : null }, ffmpegVersion: (await ffmpeg.capabilities()).ffmpegVersion })
+      : undefined;
+    const hit = key ? await cache!.get(key, ext) : undefined;
+    if (hit) {
+      await copyFile(hit, output);
+      return { output, width: compiled.outputWidth, height: compiled.outputHeight, cached: true };
+    }
     const args = ["-y", "-loglevel", "error", ...compiled.inputArgs, "-filter_complex", compiled.filterComplex, "-map", `[${compiled.videoLabel}]`, "-frames:v", "1"];
-    if (output.endsWith(".jpg") || output.endsWith(".jpeg")) args.push("-q:v", "2");
+    if (jpeg) args.push("-q:v", "2");
     args.push("-update", "1", ffmpeg.outputArg(output));
     await ffmpeg.run(args, { timeoutMs: ffmpeg.config.limits.frameTimeoutMs, ...(signal ? { signal } : {}) });
     const written = await stat(output).catch(() => undefined);
     if (!written?.size) throw new StudioError("process_failed", `FFmpeg produced no frame at ${(at / TICKS_PER_SECOND).toFixed(3)} s.`, "Try a time a frame earlier or later, and report this with get_diagnostics.");
-    return { output, width: compiled.outputWidth, height: compiled.outputHeight };
+    if (key) await cache!.put(key, ext, output).catch(() => undefined);
+    return { output, width: compiled.outputWidth, height: compiled.outputHeight, cached: false };
   } finally {
     await captions.cleanup();
   }

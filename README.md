@@ -48,6 +48,7 @@ npm run smoke:editing # quality checks, plan strategies, reframing, optional OCR
 npm run smoke:motion  # transitions, keyframes, masks, Ken Burns, speed ramps, tracking, following reframes (frames are measured)
 npm run smoke:interchange # GIF, PNG sequence and transparent exports, proxies, image sequences, OpenTimelineIO round trip
 npm run smoke:integrations # artifact manifests, a Demo Pilot submission built and delivered, the CLI
+npm run bench        # timings on generated 1080p media, or on your own files with --media a.mp4,b.mov
 ```
 
 `smoke:speech` needs whisper.cpp with a model and macOS `say` (to make a speech clip); it skips otherwise. Piper is replaced by a stub there, so it checks the narration contract, not voice quality. `smoke:speakers` uses the real sherpa-onnx engine when `VIDEO_STUDIO_DIARIZATION`, `VIDEO_STUDIO_DIARIZATION_SEGMENTATION` and `VIDEO_STUDIO_DIARIZATION_EMBEDDING` (or `engines.diarization` in the local config) are set, and a stub with the same command-line contract otherwise.
@@ -88,6 +89,9 @@ Environment variables override individual settings.
 | `hardwareAcceleration` | `VIDEO_STUDIO_HWACCEL` | `auto` | `auto` uses VideoToolbox when present, with CPU fallback; `off` forces CPU |
 | `limits.*` | | see example | Timeouts, concurrent jobs, import size limit, FFmpeg threads |
 | `preview.maxHeight` | | `540` | Height of preview frames |
+| `preview.cacheMb` | | `4096` | Size of the render cache in `<dataDir>/cache/render` (least recently used entries go first); `0` turns caching and chunked previews off |
+| `preview.chunkSeconds` | | `10` | Length of preview chunks; only chunks whose content changed are rendered again |
+| `limits.maxConcurrentMediaJobs` | | `2` | Proxy, import and other media jobs run at the same time |
 | `history.limit` | | `100` | Undo steps kept per project |
 | `logLevel` | `VIDEO_STUDIO_LOG_LEVEL` | `info` | Logs go to stderr as JSON lines |
 | `engines.whisper.path` / `.model` | `VIDEO_STUDIO_WHISPER` / `VIDEO_STUDIO_WHISPER_MODEL` | `whisper-cli` / none | whisper.cpp binary and ggml model; transcription is off without a model |

@@ -12,7 +12,7 @@ import { TOOL_MODULES } from "./tools/index.js";
 
 export const INSTRUCTIONS = `Video Studio edits video non-destructively: source files are never changed; every edit updates a saved project and can be undone.
 
-Workflow: create_project -> import_media (absolute paths inside the allowed folders) -> create_track -> add_clip -> edit (trim_clip, split_clip, ripple_delete, apply_effect, add_transition...) -> render_frame / render_segment / preview_project to check -> render_video. export_project / import_project move a whole editable project.
+Workflow: create_project -> import_media (absolute paths inside the allowed folders) -> create_track -> add_clip -> edit (trim_clip, split_clip, ripple_delete, apply_effect, add_transition...) -> render_frame / render_segment / preview_project to check (previews are cached in chunks, so re-checking after a small edit is fast) -> render_video. export_project / import_project move a whole editable project.
 - Times are seconds. Timeline times unless a field says source_*. Everything snaps to the project frame rate.
 - Ids come from tool results (proj_, asset_, track_, clip_...). Call get_timeline before editing.
 - Speech (optional local engines): transcribe_audio -> search_transcript / generate_subtitles / remove_fillers; detect_speakers (who speaks when) -> rename_speakers; generate_narration -> synchronize_narration (to markers, shot changes or times) + apply_audio_ducking. Transcripts and speaker labels are AI interpretations: proofread before publishing.

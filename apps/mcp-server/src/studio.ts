@@ -1,6 +1,6 @@
 import path from "node:path";
 import { JobManager, Logger, PathGuard, ProjectStore, type StudioConfig, ensureDir, loadConfig } from "@video-studio/core";
-import { Ffmpeg } from "@video-studio/media-engine";
+import { Ffmpeg, RenderCache } from "@video-studio/media-engine";
 import type { DashboardController } from "./dashboard/controller.js";
 import { StudioHub } from "./dashboard/hub.js";
 
@@ -22,6 +22,8 @@ export interface Studio {
   recoveredJobs: number;
   /** Activity log and studio-to-agent requests, shared by every connection and the studio. */
   hub: StudioHub;
+  /** Rendered frames and preview chunks by content; undefined when preview.cacheMb is 0. */
+  renderCache?: RenderCache;
   /** The local web studio; set up with the MCP server (createServerFactory). */
   dashboard?: DashboardController;
 }
@@ -34,7 +36,7 @@ export async function createStudio(options: { env?: NodeJS.ProcessEnv; cwd?: str
   const jobs = new JobManager(path.join(config.dataDir, "jobs"), {
     render: config.limits.maxConcurrentRenders,
     analysis: config.limits.maxConcurrentAnalyses,
-    media: 2
+    media: config.limits.maxConcurrentMediaJobs
   });
   const { recovered } = await jobs.init();
   for (const warning of config.warnings) logger.warn(warning);
@@ -48,6 +50,7 @@ export async function createStudio(options: { env?: NodeJS.ProcessEnv; cwd?: str
     jobs,
     startedAt: new Date().toISOString(),
     recoveredJobs: recovered,
-    hub: new StudioHub(config.dataDir)
+    hub: new StudioHub(config.dataDir),
+    ...(config.preview.cacheMb > 0 ? { renderCache: new RenderCache(path.join(config.dataDir, "cache", "render"), config.preview.cacheMb * 1024 * 1024) } : {})
   };
 }

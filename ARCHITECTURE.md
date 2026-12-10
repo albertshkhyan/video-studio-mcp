@@ -150,6 +150,28 @@ The studio is a second way into the same tools, not a second editor.
 - **`generate_video_summary`**: `buildOutline` (ai-analysis, pure) splits the video into chapters at scene cuts and long pauses (minimum length grows until the chapter cap holds) and fills each from transcripts, speakers, on-screen text and descriptions; shots, silence and problem stretches are measured. With `narrative`, a local text model writes prose and chapter titles from the outline only, stored nowhere and labelled `ai_interpretation`.
 - **`list_renderers`** reports the FFmpeg renderer (codec to encoder table `VIDEO_CODEC_ENCODERS`, hardware encoders, features) and MLT as evaluated but not used.
 
+## Render cache and incremental previews
+
+**Cache keys.** `renderKey` (media-engine `cache.ts`) hashes with SHA-256 everything that decides the output: the compiled `filter_complex`, the input arguments (paths and seeks), each input's fingerprint, size and modification time, burn-in subtitle files by content (not by path), the output arguments and the FFmpeg version. Two renders with the same key produce the same bytes, so a hit is copied instead of rendered. `RenderCache` stores entries as `<key>.<ext>` in `<dataDir>/cache/render`, writes through a temporary file and a rename, refreshes an entry's modification time on every hit, and removes the least recently used entries once the total passes `preview.cacheMb`. Keys and extensions are validated, so no caller can turn a key into a path. Every render first re-checks its assets on disk (size and modification time, then the sampled fingerprint) and refuses changed or missing ones, so a file replaced in place cannot be served from a stale entry. Proxies get a new file name each time they are made. The cache holds only renders and can be deleted at any time.
+
+**Frames.** `render_frame`, colour previews and scopes look up a frame before rendering it and report `cached`.
+
+**Incremental previews.** `render_segment`, `preview_project` and `preview_edit_plan` split the range on a fixed grid of `preview.chunkSeconds` (absolute timeline positions, so a chunk boundary does not move when the range does). Each chunk is compiled on its own; its graph contains only the clips, transitions and captions that reach into it, so an edit at minute 3 leaves the keys of every other chunk unchanged. Chunks are Matroska files with H.264 video and PCM audio, so they join without re-encoding the picture or adding AAC priming gaps at the joins: the concat demuxer (`file` and `pipe` protocols only) copies the video and encodes the audio to AAC once. The result is validated like any export. With `cacheMb` 0 previews render in one pass. Exports (`render_video`) always render in one pass and do not use the cache.
+
+**Measurements** (`npm run bench`, Apple M5 Pro, FFmpeg 9.0.2, a 60 s 1080p30 timeline of six generated clips with a dissolve, a speed change and a grade):
+
+| Step | Time |
+|---|---|
+| Silence / scene / loudness analysis of a 20 s clip | 332x / 83x / 177x real time |
+| 5 frames, cold / cached | 0.50 s / under 0.01 s |
+| Preview at 540p, one pass | 3.56 s |
+| Preview in chunks, cold (6 chunks) | 5.48 s |
+| Preview after editing one clip (1 of 6 rendered) | 1.46 s |
+| Preview, nothing changed | 0.61 s |
+| Export 1080p, VideoToolbox / libx264 | 7.22 s / 7.05 s |
+
+A cold chunked preview costs about 50 % more than one pass (each chunk starts its own FFmpeg and decodes from its seek point), and pays off from the first re-render after an edit. The two encoders take about the same time here because the filter graph, not the encoder, is the bottleneck. These numbers are from generated test media; `--media` runs the same steps on real files.
+
 ## Quality checks
 
 `run_quality_check` runs timeline checks (always) and, when asked, checks of a render or an existing file. Every issue has a basis: `project` (read from the timeline), `measured` (from the file) or `heuristic` (a convention such as reading speed). Black and still stretches the timeline explains (gaps, dips to black, fades, stills) are marked as probably intended. The report is saved as JSON and Markdown; the contact sheet is for the agent or the user to look at, and the report states that the server did not review the frames.

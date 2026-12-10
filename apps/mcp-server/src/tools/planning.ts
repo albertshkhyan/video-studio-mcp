@@ -22,8 +22,8 @@ import type { Studio } from "../studio.js";
 import { WaitSeconds, jobView, respond, sec, waitForJob } from "../util.js";
 import { planView, projectHeader } from "../views.js";
 import { ProjectId } from "./project.js";
-import { PREVIEW_SETTINGS, submitRender } from "./render.js";
-import { EDIT, type ToolModule, outputPath, preflightAssets, runAnalysis } from "./shared.js";
+import { renderPreview, renderSummary } from "./render.js";
+import { EDIT, type ToolModule, outputPath, preflightAssets, runAnalysis, usableProxies } from "./shared.js";
 import { loadTranscripts } from "./words.js";
 
 const PlanId = z.string().min(1).max(64).describe('Edit plan id, e.g. "plan_ab12cd34ef56"');
@@ -664,7 +664,16 @@ Each operation has timeline start/end, a reason, a confidence score, provenance 
         const checked = await preflightAssets(studio, project_id);
         const simulated = edit(checked, (draft, tools) => applyPlanOperations(draft, tools, plan, operation_ids));
         const output = await outputPath(studio, project, { kind: "renders", baseName: `${project.name}-plan-preview`, extension: "mp4" });
-        const job = submitRender(studio, simulated.project, { output, settings: PREVIEW_SETTINGS, previewHeight: preview_height, label: `Preview plan ${plan.id}` });
+        const { proxies } = await usableProxies(simulated.project, preview_height);
+        const job = jobs.submit(
+          "render",
+          `Preview plan ${plan.id}`,
+          async (jctx) => {
+            const result = await renderPreview(studio, { project: simulated.project, output, height: preview_height, proxies, signal: jctx.signal, onProgress: (f, m) => jctx.progress(f, m) });
+            return { ...renderSummary(result), ...(result.chunks ? { chunks: { ...result.chunks, rendered: result.chunks.total - result.chunks.reused } } : {}) };
+          },
+          { projectId: project.id, params: { plan: plan.id, output } }
+        );
         const record = await waitForJob(jobs, job.id, wait_seconds, ctx.mcpReq.signal);
         return {
           data: {

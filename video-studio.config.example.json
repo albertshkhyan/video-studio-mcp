@@ -14,11 +14,14 @@
     "renderTimeoutMs": 21600000,
     "maxConcurrentRenders": 1,
     "maxConcurrentAnalyses": 2,
+    "maxConcurrentMediaJobs": 2,
     "ffmpegThreads": 0,
     "maxImportBytes": 536870912000
   },
   "preview": {
-    "maxHeight": 540
+    "maxHeight": 540,
+    "cacheMb": 4096,
+    "chunkSeconds": 10
   },
   "history": {
     "limit": 100

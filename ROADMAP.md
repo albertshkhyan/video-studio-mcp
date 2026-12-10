@@ -62,6 +62,6 @@ Closes the remaining gaps against the original brief: the tools it lists that do
 
 - Done: audio levels: `normalize_audio` (each clip measured with EBU R128 and brought to a loudness target with non-destructive gain, capped by true peak) and `mix_audio` (track levels, mute and solo, per-track loudness targets, optional validated WAV or MP3 mixdown)
 - Done: remaining tools: `suggest_cuts` (read-only cut suggestions with reasons, before any plan), `preview_project` (fast reduced-resolution preview of the whole timeline), `export_project` (portable project package with a media manifest and hashes), `list_renderers`, `generate_video_summary` (structured outline from measured analyses and transcripts; optional narrative from a local text model)
-- Performance: content-addressed cache for rendered frames and segments, configurable job concurrency, a benchmark script on real media fixtures
+- Done: performance: content-addressed render cache for frames and preview chunks, incremental previews (only changed chunks are rendered again), configurable media job concurrency, `npm run bench` on generated or real media
 - `skills/`: production skills for agents (editing, storytelling, composition, shot selection, rhythm, continuity, sound design, colour, short-form, product videos, tutorials, screen recordings, captions, accessibility, QA, export, licensing), each with rules, examples, anti-patterns and validation criteria
 - Optional object and face detection adapter with a licence-checked model, for `detect_objects`

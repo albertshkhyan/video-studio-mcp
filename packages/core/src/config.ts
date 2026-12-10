@@ -41,6 +41,8 @@ export const ConfigFileSchema = z.strictObject({
       renderTimeoutMs: z.number().int().min(10_000).default(6 * 60 * 60_000),
       maxConcurrentRenders: z.number().int().min(1).max(16).default(1),
       maxConcurrentAnalyses: z.number().int().min(1).max(16).default(2),
+      /** Imports, proxies, narration, packages. */
+      maxConcurrentMediaJobs: z.number().int().min(1).max(16).default(2),
       /** FFmpeg -threads per process; 0 lets FFmpeg decide. */
       ffmpegThreads: z.number().int().min(0).max(128).default(0),
       maxImportBytes: z.number().int().min(1).default(500 * 1024 ** 3)
@@ -52,15 +54,20 @@ export const ConfigFileSchema = z.strictObject({
       renderTimeoutMs: 6 * 60 * 60_000,
       maxConcurrentRenders: 1,
       maxConcurrentAnalyses: 2,
+      maxConcurrentMediaJobs: 2,
       ffmpegThreads: 0,
       maxImportBytes: 500 * 1024 ** 3
     }),
   preview: z
     .strictObject({
       /** Height of preview renders, thumbnails and analysis decodes. */
-      maxHeight: z.number().int().min(144).max(2160).default(540)
+      maxHeight: z.number().int().min(144).max(2160).default(540),
+      /** Size limit of the render cache (rendered frames and preview chunks) in MB; 0 turns caching off. */
+      cacheMb: z.number().int().min(0).max(1_000_000).default(4096),
+      /** Length of preview chunks; after an edit only the chunks that changed are rendered again. */
+      chunkSeconds: z.number().min(1).max(120).default(10)
     })
-    .default({ maxHeight: 540 }),
+    .default({ maxHeight: 540, cacheMb: 4096, chunkSeconds: 10 }),
   history: z.strictObject({ limit: z.number().int().min(1).max(1000).default(100) }).default({ limit: 100 }),
   /** The local studio (web dashboard). It only starts when asked (open_studio or `video-studio studio`). */
   studio: z

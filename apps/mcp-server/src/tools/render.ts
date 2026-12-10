@@ -12,6 +12,7 @@ import {
   contactSheet,
   getPreset,
   renderFrame,
+  renderPreviewIncremental,
   renderProject,
   validateExport
 } from "@video-studio/media-engine";
@@ -79,6 +80,39 @@ export function submitRender(
     { projectId: project.id, params: { revision: project.revision, output: request.output } }
   );
 }
+
+/**
+ * Preview render: chunked and cached (only changed chunks are rendered again)
+ * when the render cache is on, otherwise one pass. Same picture either way.
+ */
+export async function renderPreview(
+  studio: Studio,
+  request: {
+    project: VideoProject;
+    output: string;
+    height: number;
+    range?: { start: number; end: number };
+    proxies: ReadonlyMap<string, { path: string; width: number; height: number }>;
+    signal: AbortSignal;
+    onProgress: (fraction: number, message: string) => void;
+  }
+): Promise<RenderResult & { chunks?: { total: number; reused: number; seconds: number } }> {
+  const settings = studio.config.hardwareAcceleration === "off" ? { ...PREVIEW_SETTINGS, hardware: "off" as const } : PREVIEW_SETTINGS;
+  const common = {
+    project: request.project,
+    output: request.output,
+    settings,
+    previewHeight: request.height,
+    ...(request.range ? { range: request.range } : {}),
+    ...(request.proxies.size ? { proxies: request.proxies } : {}),
+    signal: request.signal,
+    onProgress: request.onProgress
+  };
+  if (studio.renderCache) return renderPreviewIncremental(studio.ffmpeg, { ...common, cache: studio.renderCache, chunkSeconds: studio.config.preview.chunkSeconds });
+  return renderProject(studio.ffmpeg, common);
+}
+
+const chunkView = (c: { total: number; reused: number; seconds: number } | undefined) => (c ? { chunks: { ...c, rendered: c.total - c.reused } } : {});
 
 const UseProxies = z.boolean().default(true).describe("Read proxies (see generate_proxy) instead of the originals where they exist and are tall enough");
 
@@ -232,9 +266,16 @@ Returns when done or after wait_seconds; then poll get_render_status.`,
         if (end - start > 600) throw new StudioError("invalid_input", "Preview segments are limited to 10 minutes.", "Use render_video for longer ranges.");
         const project = await preflightAssets(studio, project_id);
         const output = await outputPath(studio, project, { kind: "renders", baseName: `${project.name}-preview-${start}-${end}`, extension: "mp4" });
-        const settings = config.hardwareAcceleration === "off" ? { ...PREVIEW_SETTINGS, hardware: "off" as const } : PREVIEW_SETTINGS;
         const { proxies, skipped } = use_proxies ? await usableProxies(project, height) : { proxies: new Map(), skipped: [] };
-        const job = submitRender(studio, project, { output, settings, range: { start: ticks(start), end: ticks(end) }, previewHeight: height, proxies, label: `Preview ${start}-${end}s of ${project.name}` });
+        const job = jobs.submit(
+          "render",
+          `Preview ${start}-${end}s of ${project.name}`,
+          async (jctx) => {
+            const result = await renderPreview(studio, { project, output, height, range: { start: ticks(start), end: ticks(end) }, proxies, signal: jctx.signal, onProgress: (f, m) => jctx.progress(f, m) });
+            return { ...renderSummary(result), ...chunkView(result.chunks) };
+          },
+          { projectId: project.id, params: { revision: project.revision, output } }
+        );
         const record = await waitForJob(jobs, job.id, wait_seconds, ctx.mcpReq.signal);
         return { data: { ...jobView(record), output, proxies_used: proxies.size, ...(skipped.length ? { proxy_notes: skipped } : {}) } };
       })
@@ -265,22 +306,13 @@ The storyboard is for looking at the edit, not a quality judgement; inspect the 
         if (sec(duration) > 4 * 3600) throw new StudioError("invalid_input", "Previews are limited to 4 hours.", "Preview ranges with render_segment.");
         const output = await outputPath(studio, project, { kind: "renders", baseName: `${project.name}-preview-r${project.revision}`, extension: "mp4" });
         const sheetPath = args.storyboard ? await outputPath(studio, project, { kind: "frames", baseName: `${project.name}-storyboard-r${project.revision}`, extension: "jpg" }) : undefined;
-        const settings = config.hardwareAcceleration === "off" ? { ...PREVIEW_SETTINGS, hardware: "off" as const } : PREVIEW_SETTINGS;
         const { proxies, skipped } = args.use_proxies ? await usableProxies(project, args.height) : { proxies: new Map(), skipped: [] };
         const hasPicture = project.tracks.some((t) => t.kind === "video" && t.clips.length > 0);
         const job = jobs.submit(
           "render",
           `Preview of ${project.name}`,
           async (jctx) => {
-            const result = await renderProject(ffmpeg, {
-              project,
-              output,
-              settings,
-              previewHeight: args.height,
-              ...(proxies.size ? { proxies } : {}),
-              signal: jctx.signal,
-              onProgress: (f, m) => jctx.progress(f * (sheetPath ? 0.85 : 1), m)
-            });
+            const result = await renderPreview(studio, { project, output, height: args.height, proxies, signal: jctx.signal, onProgress: (f, m) => jctx.progress(f * (sheetPath ? 0.85 : 1), m) });
             let storyboard: Record<string, unknown> | undefined;
             if (sheetPath && hasPicture && result.validation.ok) {
               jctx.progress(0.9, "Storyboard");
@@ -292,6 +324,7 @@ The storyboard is for looking at the edit, not a quality judgement; inspect the 
             }
             return {
               ...renderSummary(result),
+              ...chunkView(result.chunks),
               revision: project.revision,
               ...(storyboard ? { storyboard } : {}),
               ...(!hasPicture ? { storyboard_note: "The timeline has no video clips; no storyboard was made." } : {})
@@ -332,9 +365,9 @@ The storyboard is for looking at the edit, not a quality judgement; inspect the 
         const file = await outputPath(studio, project, { kind: "frames", baseName: `${project.name}-${Math.round(at * 1000)}ms`, extension: format });
         const h = height ?? config.preview.maxHeight;
         const { proxies, skipped } = use_proxies ? await usableProxies(project, Math.min(h, project.settings.height)) : { proxies: new Map(), skipped: [] };
-        const frame = await renderFrame(ffmpeg, project, t, file, h, ctx.mcpReq.signal, proxies);
+        const frame = await renderFrame(ffmpeg, project, t, file, h, ctx.mcpReq.signal, proxies, studio.renderCache);
         return {
-          data: { project_id, at, revision: project.revision, path: frame.output, width: frame.width, height: frame.height, proxies_used: proxies.size, ...(skipped.length ? { proxy_notes: skipped } : {}) },
+          data: { project_id, at, revision: project.revision, path: frame.output, width: frame.width, height: frame.height, cached: frame.cached, proxies_used: proxies.size, ...(skipped.length ? { proxy_notes: skipped } : {}) },
           ...(include_image ? { images: [{ path: frame.output }] } : {})
         };
       })
